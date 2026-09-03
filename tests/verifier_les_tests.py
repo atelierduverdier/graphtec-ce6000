@@ -685,6 +685,664 @@ CAS = [
 ]
 
 
+# --- ce qui n'était PAS éprouvé (03/09/2026) ----------------------------
+# Vingt tests d'interface sur vingt-cinq et quatorze de test_traceur
+# n'avaient pas de cas ici, contrairement à la règle 5 du dépôt. Et
+# `test_bornes_de_condition` passait avec `BORNES = {}` : il prenait sa
+# référence dans la table qu'il surveillait.
+
+import conditions                                            # noqa: E402
+import silhouette                                            # noqa: E402
+import projet                                                # noqa: E402
+import svg2hpgl                                              # noqa: E402
+
+_vrais_2 = {}
+
+
+def _pupitre():
+    return __import__("pupitre")
+
+
+def bornes_videes():
+    """La faute : plus aucune borne, la machine écrête en silence."""
+    _vrais_2["BORNES"] = dict(conditions.BORNES)
+    conditions.BORNES.clear()
+
+
+def regler_outil_qui_devine():
+    """La faute d'origine, revenue par le silence : offset 0 si la
+    relecture ne rend rien, et la valeur relue prise sans borne."""
+    _vrais_2["regler_outil"] = conditions.regler_outil
+
+    def deviner(fd, code, condition=1, offset=None, patience=30):
+        if offset is None:
+            actuel = conditions.lire(fd, conditions.OUTIL, condition)
+            offset = actuel[1] if len(actuel) > 1 else 0
+        conditions._ecrire(
+            fd, f"\x1b.v:TC1002,{conditions.OUTIL},{condition},{code},{offset}\x03")
+        return [conditions._etat(fd)]
+    conditions.regler_outil = deviner
+
+
+def hors_zone_sans_le_bas_gauche():
+    """La faute d'avant le 03/09/2026 : seuls x1/y1 comptaient."""
+    P = _pupitre().Pupitre
+    _vrais_2["hors_zone"] = P._hors_zone
+    P._hors_zone = lambda self, c: c[2] > self.media[0] or c[3] > self.media[1]
+
+
+def origine_plancher_a_zero():
+    """La faute : le champ refuse le négatif, on ne peut plus glisser."""
+    fenetre().spn_x.setMinimum(0.0)
+
+
+def bouton_grise_quand_ca_deborde():
+    """La faute : le bouton se grise, sans recours."""
+    P = _pupitre().Pupitre
+    _vrais_2["recalculer"] = P._recalculer
+
+    def grise(self):
+        _vrais_2["recalculer"](self)
+        self.b_envoyer.setEnabled(bool(self.brut) and not self.deborde)
+    P._recalculer = grise
+
+
+def ajuster_media_moins_deux_origines():
+    """La faute exécutée le 03/09/2026 : « média − 2 × origine » offre de
+    la place à une origine négative."""
+    P = _pupitre().Pupitre
+    _vrais_2["ajuster"] = P._ajuster
+
+    def ancien(self):
+        if not self.brut:
+            return
+        self.spn_ech.setValue(100.0)
+        self._recalculer()
+        x0, y0, x1, y1 = svg2hpgl.cadre(self.calcule)
+        dispo_x = self.spn_mx.value() - 2 * self.spn_x.value()
+        dispo_y = self.spn_my.value() - 2 * self.spn_y.value()
+        f = min(1.0, dispo_x / max(x1 - x0, 1e-6),
+                dispo_y / max(y1 - y0, 1e-6)) * 0.995
+        self.spn_ech.setValue(f * 100.0)
+    P._ajuster = ancien
+
+
+def envoi_sans_ecretage():
+    """La faute : les coordonnées hors zone partent telles quelles."""
+    _vrais_2["decouper"] = mosaique.decouper
+    mosaique.decouper = lambda polylignes, rect: polylignes
+
+
+def envoi_sans_demander_OH():
+    """La faute : aucun garde-fou READY sur le chemin du pupitre."""
+    P = _pupitre().Pupitre
+    _vrais_2["ecoute"] = P._machine_ecoute
+    P._machine_ecoute = lambda self, fd: True
+
+
+def machine_ecrite_meme_muette():
+    """La faute exécutée le 03/09/2026 : tout widget est écrit, lu ou non."""
+    from PySide6.QtWidgets import QComboBox
+    P = _pupitre().Pupitre
+    _vrais_2["a_ecrire"] = P._a_ecrire
+
+    def tout(self):
+        echelles = {p: e for p, _l, _pl, e, _s, _b in self.CHAMPS_MACHINE}
+        lus = getattr(self, "machine_lue", {})
+        voulu = {p: (w.currentData() if isinstance(w, QComboBox)
+                     else w.value() * echelles.get(p, 1))
+                 for p, w in self.widgets_machine.items()}
+        return {p: v for p, v in voulu.items() if lus.get(p) != v}
+    P._a_ecrire = tout
+
+
+def offset_herite_dune_autre_condition():
+    """La faute : l'offset n'est posé que s'il est lu, sinon il reste."""
+    P = _pupitre().Pupitre
+    _vrais_2["offset_lu"] = P.__dict__["_offset_lu"]
+    P._offset_lu = lambda self, etat: (etat["offset"]
+                                       if etat.get("offset") is not None
+                                       else self.spn_offset.value())
+
+
+def image_lue_comme_du_texte():
+    """La faute d'origine, en version silencieuse : tout fichier est lu
+    en texte, une image devient une chaîne de remplacement."""
+    P = _pupitre().Pupitre
+    _vrais_2["garder"] = P._garder_la_source
+
+    def en_texte(self, chemin):
+        self.image_source = None
+        self.svg_source = open(chemin, encoding="utf-8",
+                               errors="replace").read()
+    P._garder_la_source = en_texte
+
+
+def deux_widgets_dans_la_meme_case():
+    """LA faute du 11/08/2026 : un widget rangé sur la case de « outil »."""
+    from PySide6.QtWidgets import QLabel
+    f = fenetre()
+    grille = f.cmb_outil.parentWidget().layout()
+    intrus = QLabel("intrus")
+    grille.addWidget(intrus, 3, 1)
+    _vrais_2["intrus"] = (grille, intrus)
+
+
+def retirer_l_intrus():
+    grille, intrus = _vrais_2.pop("intrus")
+    grille.removeWidget(intrus)
+    intrus.setParent(None)
+    intrus.deleteLater()
+
+
+def champ_jamais_place():
+    from PySide6.QtWidgets import QSpinBox
+    fenetre().spn_fantome = QSpinBox()
+
+
+def retirer_le_fantome():
+    f = fenetre()
+    f.spn_fantome.deleteLater()
+    del f.spn_fantome
+
+
+def titre_avec_esperluette():
+    from PySide6.QtWidgets import QGroupBox
+    g = fenetre().findChildren(QGroupBox)[0]
+    _vrais_2["titre"] = (g, g.title())
+    g.setTitle("Print & cut")
+
+
+def reglage_oublie_de_la_table():
+    _vrais_2["reglage"] = projet.REGLAGES.pop()
+
+
+def projet_qui_perd_un_reglage():
+    """La faute : un réglage oublié à la relecture reprend son défaut."""
+    _vrais_2["charger"] = projet.charger
+
+    def sans_x(chemin):
+        lu = _vrais_2["charger"](chemin)
+        lu["reglages"].pop("spn_x", None)
+        return lu
+    projet.charger = sans_x
+
+
+def empreinte_constante():
+    """La faute : une empreinte qui ne dépend de rien ne dénonce rien."""
+    _vrais_2["empreinte"] = projet.empreinte
+    projet.empreinte = lambda reglages: "fixe"
+
+
+def recalcul_qui_efface_la_source():
+    P = _pupitre().Pupitre
+    _vrais_2["recalculer"] = P._recalculer
+
+    def efface(self):
+        self.svg_source = None
+        self.empreinte_export = None
+        _vrais_2["recalculer"](self)
+    P._recalculer = efface
+
+
+def envoi_permis_sans_trace():
+    P = _pupitre().Pupitre
+    _vrais_2["recalculer"] = P._recalculer
+
+    def permissif(self):
+        _vrais_2["recalculer"](self)
+        self.b_envoyer.setEnabled(True)
+    P._recalculer = permissif
+
+
+def barre_horizontale_interdite():
+    from PySide6.QtCore import Qt
+    fenetre().onglets.widget(0).setHorizontalScrollBarPolicy(
+        Qt.ScrollBarAlwaysOff)
+
+
+def barre_horizontale_au_besoin():
+    from PySide6.QtCore import Qt
+    fenetre().onglets.widget(0).setHorizontalScrollBarPolicy(
+        Qt.ScrollBarAsNeeded)
+
+
+def perforation_qui_ne_perfore_pas():
+    _vrais_2["perforer"] = noyau.perforer
+    noyau.perforer = lambda polylignes, coupe, saut: polylignes
+
+
+def molette_qui_vole():
+    """La faute d'avant le 14/08/2026 : aucun filtre sur les champs.
+
+    (Remplacer `eventFilter` sur la classe ne suffit pas : PySide a déjà
+    résolu la méthode virtuelle. On retire le filtre des widgets, comme
+    avant la correction.)
+    """
+    from PySide6.QtWidgets import QSpinBox, QDoubleSpinBox, QComboBox
+    f = fenetre()
+    for classe in (QSpinBox, QDoubleSpinBox, QComboBox):
+        for w in f.findChildren(classe):
+            w.removeEventFilter(f._molette)
+
+
+def colonne_figee():
+    P = _pupitre().Pupitre
+    _vrais_2["largeurs"] = P._ajuster_largeurs
+    P._ajuster_largeurs = lambda self: self.colonne.setFixedWidth(360)
+
+
+def colonne_libre():
+    P = _pupitre().Pupitre
+    P._ajuster_largeurs = _vrais_2["largeurs"]
+    c = fenetre().colonne
+    c.setMinimumWidth(0)
+    c.setMaximumWidth(16777215)
+    fenetre()._ajuster_largeurs()
+
+
+def contour_dans_le_placement():
+    projet.PLACEMENT.append("chk_contour")
+
+
+def export_scelle_avant_de_poser():
+    P = _pupitre().Pupitre
+    _vrais_2["caler"] = P._caler_sur_la_feuille
+
+    def avant(self, infos):
+        self.empreinte_export = projet.empreinte(self._lire_reglages())
+        ox, oy = infos["origine_dessin"]
+        self.spn_x.setValue(ox)
+        self.spn_y.setValue(oy)
+        self.chk_arms.setChecked(True)
+    P._caler_sur_la_feuille = avant
+
+
+def apercu_sans_roles():
+    A = _pupitre().Apercu
+    _vrais_2["poser"] = A.poser
+
+    def sans(self, polylignes, media, deborde, tuiles=(), roles=None, **k):
+        _vrais_2["poser"](self, polylignes, media, deborde, tuiles, None, **k)
+    A.poser = sans
+
+
+def image_qui_ne_donne_rien():
+    P = _pupitre().Pupitre
+    _vrais_2["ouvrir_image"] = P._ouvrir_image
+    P._ouvrir_image = lambda self, chemin: ([], [], [])
+
+
+def cote_saisie_ignoree():
+    P = _pupitre().Pupitre
+    _vrais_2["cote"] = P._cote_saisie
+    P._cote_saisie = lambda self, quoi, valeur: None
+
+
+def souris_qui_ne_deplace_rien():
+    fenetre().apercu.deplacer = None
+
+
+def souris_rebranchee():
+    fenetre().apercu.deplacer = fenetre()._traine
+
+
+def projet_sans_image():
+    _vrais_2["enregistrer"] = projet.enregistrer
+
+    def sans(chemin, reglages, **k):
+        k.pop("image", None)
+        return _vrais_2["enregistrer"](chemin, reglages, **k)
+    projet.enregistrer = sans
+
+
+def onglet_qui_ne_sajuste_pas():
+    fenetre().onglets.widget(0).setWidgetResizable(False)
+
+
+def onglet_qui_sajuste():
+    fenetre().onglets.widget(0).setWidgetResizable(True)
+
+
+def onglet_renomme():
+    fenetre().onglets.setTabText(1, "Outils")
+
+
+def onglet_renomme_retabli():
+    fenetre().onglets.setTabText(1, "Outil")
+
+
+def hpgl_avec_VS():
+    """La faute : émettre VS, que cette machine ignore."""
+    vrai = _VRAIS["en_hpgl"]
+
+    def avec_vs(*a, **k):
+        prog, n = vrai(*a, **k)
+        return prog.replace("SP", "VS10;\nSP", 1), n
+    noyau.en_hpgl = avec_vs
+
+
+def passages_ignores():
+    vrai = _VRAIS["en_hpgl"]
+    noyau.en_hpgl = (lambda polylignes, outil=1, force=None, passages=1,
+                     reperage=False: vrai(polylignes, outil, force, 1, reperage))
+
+
+def panneau_de_droite_perdu():
+    _vrais_2["decouper"] = mosaique.decouper
+    mosaique.decouper = (lambda polylignes, rect:
+                         [] if rect[0] > 0 else _vrais_2["decouper"](polylignes, rect))
+
+
+def type_2_dimensionne_comme_le_type_1():
+    vrai = _VRAIS["composer"]
+
+    def large(polylignes, **k):
+        svg, infos = vrai(polylignes, **k)
+        infos["page"] = (infos["page"][0] + 40.0, infos["page"][1] + 40.0)
+        return svg, infos
+    arms.composer = large
+
+
+def type_1_traite_comme_le_2():
+    vrai = _VRAIS["composer"]
+
+    def toujours_2(polylignes, **k):
+        k["type_repere"] = 2
+        return vrai(polylignes, **k)
+    arms.composer = toujours_2
+
+
+def reperes_jamais_reconnus():
+    roles.reperes_arms = lambda polylignes, **k: set()
+
+
+def page_sur_mesure():
+    vrai = _VRAIS["composer"]
+
+    def mesure(polylignes, **k):
+        k["page"] = None
+        return vrai(polylignes, **k)
+    arms.composer = mesure
+
+
+def quatre_marges_ignorees():
+    vrai = _VRAIS["composer"]
+
+    def egales(polylignes, **k):
+        k.pop("marges", None)
+        return vrai(polylignes, **k)
+    arms.composer = egales
+
+
+def scan_sans_depart():
+    _vrais_2["scanner"] = arms.scanner
+
+    def fige(ecart_x, ecart_y, **k):
+        return [], []
+    arms.scanner = fige
+
+
+def perforer_nest_plus_un_role():
+    _vrais_2["ROLES"] = list(roles.ROLES)
+    roles.ROLES[:] = [r for r in roles.ROLES if r != "perforer"]
+
+
+def trous_non_bouches():
+    _vrais_2["boucher"] = silhouette._boucher_les_trous
+    silhouette._boucher_les_trous = lambda encre: encre
+
+
+def suivi_qui_ne_se_referme_pas():
+    _vrais_2["suivre"] = silhouette._suivre_le_bord
+    silhouette._suivre_le_bord = lambda plein: [(0, 0)] * 400000
+
+
+def lissage_sans_effet():
+    _vrais_2["adoucir"] = silhouette.adoucir
+    silhouette.adoucir = lambda points, passes=1: points
+
+
+def simplification_sans_effet():
+    _vrais_2["simplifier"] = silhouette._simplifier
+    silhouette._simplifier = lambda points, tolerance: points
+
+
+CAS += [
+    ("bornes vidées : rien n'est refusé",
+     "test_bornes_de_condition",
+     bornes_videes,
+     lambda: conditions.BORNES.update(_vrais_2["BORNES"])),
+
+    ("regler_outil devine l'offset quand la relecture se tait ou se décale",
+     "test_regler_outil_ne_devine_pas_loffset",
+     regler_outil_qui_devine,
+     lambda: setattr(conditions, "regler_outil", _vrais_2["regler_outil"])),
+
+    ("débordement aveugle au bas-gauche",
+     "test_une_origine_negative_deborde_mais_senvoie",
+     hors_zone_sans_le_bas_gauche,
+     lambda: setattr(_pupitre().Pupitre, "_hors_zone", _vrais_2["hors_zone"])),
+
+    ("origine plafonnée à zéro",
+     "test_une_origine_negative_deborde_mais_senvoie",
+     origine_plancher_a_zero,
+     lambda: fenetre().spn_x.setMinimum(-700.0)),
+
+    ("bouton d'envoi grisé quand ça déborde",
+     "test_une_origine_negative_deborde_mais_senvoie",
+     bouton_grise_quand_ca_deborde,
+     lambda: setattr(_pupitre().Pupitre, "_recalculer", _vrais_2["recalculer"])),
+
+    ("« ajuster » compte média − 2 × origine, origine négative comprise",
+     "test_ajuster_au_media_fait_tenir_depuis_une_origine_negative",
+     ajuster_media_moins_deux_origines,
+     lambda: setattr(_pupitre().Pupitre, "_ajuster", _vrais_2["ajuster"])),
+
+    ("coordonnées hors zone envoyées telles quelles",
+     "test_ce_qui_deborde_est_ecrete_avant_lenvoi",
+     envoi_sans_ecretage,
+     lambda: setattr(mosaique, "decouper", _vrais_2["decouper"])),
+
+    ("envoi sans demander OH;",
+     "test_lenvoi_demande_dabord_si_la_machine_ecoute",
+     envoi_sans_demander_OH,
+     lambda: setattr(_pupitre().Pupitre, "_machine_ecoute", _vrais_2["ecoute"])),
+
+    ("réglages machine écrits sans avoir été lus",
+     "test_les_reglages_machine_muets_ne_sont_pas_ecrits",
+     machine_ecrite_meme_muette,
+     lambda: setattr(_pupitre().Pupitre, "_a_ecrire", _vrais_2["a_ecrire"])),
+
+    ("offset hérité d'une autre condition pour une plume",
+     "test_une_plume_remet_loffset_a_zero",
+     offset_herite_dune_autre_condition,
+     lambda: setattr(_pupitre().Pupitre, "_offset_lu", _vrais_2["offset_lu"])),
+
+    ("image lue comme du texte",
+     "test_garder_la_source_ne_lit_pas_une_image_comme_du_texte",
+     image_lue_comme_du_texte,
+     lambda: setattr(_pupitre().Pupitre, "_garder_la_source", _vrais_2["garder"])),
+
+    ("deux widgets dans la même case (la liste « outil » disparaît)",
+     "test_aucune_case_occupee_deux_fois",
+     deux_widgets_dans_la_meme_case,
+     retirer_l_intrus),
+
+    ("champ créé mais jamais rangé",
+     "test_tous_les_champs_sont_places",
+     champ_jamais_place,
+     retirer_le_fantome),
+
+    ("esperluette non doublée dans un titre",
+     "test_aucun_titre_ne_perd_son_esperluette",
+     titre_avec_esperluette,
+     lambda: _vrais_2["titre"][0].setTitle(_vrais_2["titre"][1])),
+
+    ("réglage absent de la table du projet",
+     "test_tous_les_reglages_sont_enregistres",
+     reglage_oublie_de_la_table,
+     lambda: projet.REGLAGES.append(_vrais_2["reglage"])),
+
+    ("projet rouvert qui oublie un réglage",
+     "test_un_projet_revient_comme_il_est_parti",
+     projet_qui_perd_un_reglage,
+     lambda: setattr(projet, "charger", _vrais_2["charger"])),
+
+    ("empreinte de placement constante",
+     "test_un_deplacement_apres_export_est_signale",
+     empreinte_constante,
+     lambda: setattr(projet, "empreinte", _vrais_2["empreinte"])),
+
+    ("recalcul qui efface le dessin gardé et l'empreinte",
+     "test_un_recalcul_nefface_pas_ce_qui_a_ete_scelle",
+     recalcul_qui_efface_la_source,
+     lambda: setattr(_pupitre().Pupitre, "_recalculer", _vrais_2["recalculer"])),
+
+    ("envoi permis sans aucun tracé",
+     "test_un_role_sans_trace_ne_fait_pas_tomber_la_fenetre",
+     envoi_permis_sans_trace,
+     lambda: setattr(_pupitre().Pupitre, "_recalculer", _vrais_2["recalculer"])),
+
+    ("barre horizontale interdite : le contenu se rogne en silence",
+     "test_rien_nest_rogne_en_silence",
+     barre_horizontale_interdite,
+     barre_horizontale_au_besoin),
+
+    ("pointillé du contour qui ne hache rien",
+     "test_le_contour_se_coupe_en_pointille",
+     perforation_qui_ne_perfore_pas,
+     lambda: setattr(noyau, "perforer", _vrais_2["perforer"])),
+
+    ("molette qui change les champs au passage",
+     "test_la_molette_ne_change_pas_les_valeurs",
+     molette_qui_vole,
+     lambda: fenetre()._proteger_de_la_molette()),
+
+    ("colonne à largeur figée",
+     "test_la_colonne_na_pas_de_largeur_figee",
+     colonne_figee,
+     colonne_libre),
+
+    ("le contour compte dans le placement : l'alerte crie pour rien",
+     "test_le_contour_ne_declenche_pas_lalerte_de_deplacement",
+     contour_dans_le_placement,
+     lambda: projet.PLACEMENT.remove("chk_contour")),
+
+    ("export scellé AVANT de poser le placement",
+     "test_un_export_ne_se_denonce_pas_lui_meme",
+     export_scelle_avant_de_poser,
+     lambda: setattr(_pupitre().Pupitre, "_caler_sur_la_feuille",
+                     _vrais_2["caler"])),
+
+    ("aperçu qui perd les rôles",
+     "test_lapercu_sait_le_role_de_chaque_trace",
+     apercu_sans_roles,
+     lambda: setattr(_pupitre().Apercu, "poser", _vrais_2["poser"])),
+
+    ("image ouverte qui ne donne aucune géométrie",
+     "test_ouvrir_une_image_ne_meurt_pas_en_silence",
+     image_qui_ne_donne_rien,
+     lambda: setattr(_pupitre().Pupitre, "_ouvrir_image",
+                     _vrais_2["ouvrir_image"])),
+
+    ("cote en millimètres sans effet sur l'échelle",
+     "test_les_cotes_en_millimetres_pilotent_lechelle",
+     cote_saisie_ignoree,
+     lambda: setattr(_pupitre().Pupitre, "_cote_saisie", _vrais_2["cote"])),
+
+    ("souris débranchée des champs de placement",
+     "test_traîner_le_dessin_ecrit_dans_les_champs",
+     souris_qui_ne_deplace_rien,
+     souris_rebranchee),
+
+    ("projet qui n'enregistre pas l'image",
+     "test_un_projet_garde_une_image",
+     projet_sans_image,
+     lambda: setattr(projet, "enregistrer", _vrais_2["enregistrer"])),
+
+    ("onglet qui ne s'ajuste pas en largeur",
+     "test_les_onglets_defilent",
+     onglet_qui_ne_sajuste_pas,
+     onglet_qui_sajuste),
+
+    ("onglet renommé",
+     "test_les_onglets_sont_nommes",
+     onglet_renomme,
+     onglet_renomme_retabli),
+
+    ("VS émis, que la machine ignore",
+     "test_grammaire_hpgl",
+     hpgl_avec_VS,
+     lambda: setattr(noyau, "en_hpgl", _VRAIS["en_hpgl"])),
+
+    ("passages ignorés",
+     "test_passages_repassent_le_meme_chemin",
+     passages_ignores,
+     lambda: setattr(noyau, "en_hpgl", _VRAIS["en_hpgl"])),
+
+    ("panneau de droite perdu à la découpe",
+     "test_mosaique_ne_perd_rien",
+     panneau_de_droite_perdu,
+     lambda: setattr(mosaique, "decouper", _vrais_2["decouper"])),
+
+    ("repères de type 2 dimensionnés comme du type 1",
+     "test_reperes_composes_sont_de_type_2",
+     type_2_dimensionne_comme_le_type_1,
+     lambda: setattr(arms, "composer", _VRAIS["composer"])),
+
+    ("type 1 traité comme du type 2 : branches rognées",
+     "test_type_1_laisse_la_place_a_ses_branches",
+     type_1_traite_comme_le_2,
+     lambda: setattr(arms, "composer", _VRAIS["composer"])),
+
+    ("repères d'une feuille composée jamais reconnus",
+     "test_les_reperes_dune_feuille_composee_sont_reconnus",
+     reperes_jamais_reconnus,
+     lambda: setattr(roles, "reperes_arms", _VRAIS["reperes_arms"])),
+
+    ("page taillée sur mesure : l'imprimante centre à sa façon",
+     "test_la_feuille_a_imprimer_a_toujours_le_meme_format",
+     page_sur_mesure,
+     lambda: setattr(arms, "composer", _VRAIS["composer"])),
+
+    ("quatre marges ignorées",
+     "test_quatre_marges_independantes",
+     quatre_marges_ignorees,
+     lambda: setattr(arms, "composer", _VRAIS["composer"])),
+
+    ("scan qui ne sait pas amener la tête",
+     "test_le_scan_peut_amener_la_tete_avant_de_chercher",
+     scan_sans_depart,
+     lambda: setattr(arms, "scanner", _vrais_2["scanner"])),
+
+    ("« perforer » retiré des rôles",
+     "test_le_pointille_est_un_role_comme_un_autre",
+     perforer_nest_plus_un_role,
+     lambda: roles.ROLES.__setitem__(slice(None), _vrais_2["ROLES"])),
+
+    ("trous non bouchés : un second contour intérieur",
+     "test_une_image_se_detoure_trous_bouches",
+     trous_non_bouches,
+     lambda: setattr(silhouette, "_boucher_les_trous", _vrais_2["boucher"])),
+
+    ("suivi de bord qui ne se referme pas",
+     "test_le_suivi_de_bord_se_referme_sur_une_forme_tordue",
+     suivi_qui_ne_se_referme_pas,
+     lambda: setattr(silhouette, "_suivre_le_bord", _vrais_2["suivre"])),
+
+    ("lissage sans effet",
+     "test_le_lissage_adoucit_sans_deplacer",
+     lissage_sans_effet,
+     lambda: setattr(silhouette, "adoucir", _vrais_2["adoucir"])),
+
+    ("simplification sans effet",
+     "test_le_detourage_simplifie_sans_deformer",
+     simplification_sans_effet,
+     lambda: setattr(silhouette, "_simplifier", _vrais_2["simplifier"])),
+]
+
+
 def main():
     print("Chaque ligne : on casse la propriété, le test doit s'en "
           "apercevoir.\n")

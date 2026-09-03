@@ -679,7 +679,11 @@ def test_ouvrir_une_image_ne_meurt_pas_en_silence(fenetre):
     silencieuse, et qui ressemble à un fichier illisible.
 
     Le test reproduit le geste sur un vrai fichier binaire, sans passer
-    par la boîte de dialogue.
+    par la boîte de dialogue. La partie « lire comme du texte » est
+    rejouée ici À LA MAIN — elle ne surveille donc pas le pupitre ; c'est
+    `test_garder_la_source_ne_lit_pas_une_image_comme_du_texte` qui
+    appelle la vraie méthode. Ce test-ci garde le reste : le détourage et
+    l'image conservée pour l'impression.
     """
     import tempfile
     import numpy as np
@@ -963,6 +967,280 @@ def test_les_onglets_sont_nommes(fenetre):
     obtenus = [fenetre.onglets.tabText(i)
                for i in range(fenetre.onglets.count())]
     assert obtenus == attendus, f"onglets : {obtenus}, attendu {attendus}"
+
+
+def _carre(fenetre, larg=60.0, haut=40.0):
+    """Un rectangle noir posé comme dessin courant, sans rien d'autre."""
+    fenetre.brut = [([(0.0, 0.0), (larg, 0.0), (larg, haut), (0.0, haut),
+                      (0.0, 0.0)], True)]
+    fenetre.couleurs = [(0.0, 0.0, 0.0)]
+    fenetre.correspondance = {}
+    fenetre.reperes = set()
+    fenetre.ech_x = fenetre.ech_y = 1.0
+    fenetre.chk_mosaique.setChecked(False)
+    fenetre.chk_contour.setChecked(False)
+    fenetre.chk_perfo.setChecked(False)
+    fenetre.chk_arms.setChecked(False)
+    fenetre.cmb_rot.setCurrentText("0°")
+    fenetre.chk_mx.setChecked(False)
+    fenetre.chk_my.setChecked(False)
+    # Un test précédent peut avoir laissé « découper » : un carré noir n'y
+    # a aucun tracé, et le calcul s'arrête avant de poser `deborde`.
+    fenetre.cmb_travail.setCurrentText("tout, sauf les repères")
+    fenetre.spn_rang.setValue(1)
+    fenetre.spn_col.setValue(1)
+    fenetre.spn_ech.setValue(100.0)
+    fenetre._rafraichir_cotes()
+
+
+class _BoiteMuette:
+    """Un QMessageBox qui ne s'ouvre pas : il note, et répond Cancel."""
+    Ok, Cancel = 1024, 4194304
+    appels = []
+
+    @classmethod
+    def _noter(cls, genre, parent, titre, texte, *reste):
+        cls.appels.append((genre, titre))
+        return cls.Cancel
+
+    @classmethod
+    def warning(cls, *a):
+        return cls._noter("warning", *a)
+
+    @classmethod
+    def critical(cls, *a):
+        return cls._noter("critical", *a)
+
+    @classmethod
+    def information(cls, *a):
+        return cls._noter("information", *a)
+
+    @classmethod
+    def question(cls, *a):
+        return cls._noter("question", *a)
+
+
+def test_une_origine_negative_deborde_mais_senvoie(fenetre):
+    """Depuis le 03/09/2026 l'origine peut être négative, pour glisser un
+    dessin trop grand et choisir quel bout sacrifier.
+
+    Trois choses à tenir ensemble : le champ accepte la valeur, le
+    débordement est vu côté bas-gauche aussi, et le bouton d'envoi reste
+    actif — c'est une confirmation qui prévient, pas un bouton gris. Ce
+    changement était arrivé sans test, et le README affirmait encore le
+    contraire.
+    """
+    _carre(fenetre)
+    fenetre.spn_mx.setValue(300.0)
+    fenetre.spn_my.setValue(200.0)
+    fenetre.spn_x.setValue(5.0)
+    fenetre.spn_y.setValue(5.0)
+    fenetre._recalculer()
+    assert not fenetre.deborde, "un dessin dans la feuille est dit déborder"
+
+    fenetre.spn_x.setValue(-20.0)
+    assert fenetre.spn_x.value() == -20.0, (
+        "le champ d'origine refuse une valeur négative")
+    fenetre._recalculer()
+    assert fenetre.deborde, "une origine négative sort de la zone utile"
+    assert fenetre.b_envoyer.isEnabled(), (
+        "le bouton d'envoi se grise : l'envoi doit rester possible, "
+        "avec avertissement")
+    fenetre.spn_x.setValue(5.0)
+
+
+def test_ajuster_au_media_fait_tenir_depuis_une_origine_negative(fenetre):
+    """« Ajuster au média » doit faire TENIR le dessin, d'où qu'il parte.
+
+    Avec « média − 2 × origine », une origine de −50 offrait 100 mm de
+    PLUS que la feuille : exécuté le 03/09/2026, un dessin de 500 mm
+    sortait de −50 à 428,5 sur un média de 380,9, et débordait des deux
+    côtés après avoir été « ajusté ».
+    """
+    import svg2hpgl as noyau
+    _carre(fenetre, 500.0, 100.0)
+    fenetre.spn_mx.setValue(380.9)
+    fenetre.spn_my.setValue(285.6)
+    fenetre.spn_x.setValue(-50.0)
+    fenetre.spn_y.setValue(5.0)
+    fenetre._recalculer()
+    fenetre._ajuster()
+    x0, y0, x1, y1 = noyau.cadre(fenetre.calcule)
+    assert x0 >= 0 and x1 <= 380.9 and y0 >= 0 and y1 <= 285.6, (
+        f"ajusté, le dessin va de {x0:.1f} à {x1:.1f} mm sur un média de "
+        f"380,9 : il ne tient pas")
+    assert not fenetre.deborde
+    fenetre.spn_x.setValue(5.0)
+
+
+def test_ce_qui_deborde_est_ecrete_avant_lenvoi(fenetre):
+    """La machine ne doit recevoir AUCUNE coordonnée hors de la zone utile.
+
+    Ce qu'elle ferait d'une coordonnée négative n'a jamais été mesuré —
+    « hors surface », vecteur écrêté, travail en pause ? — et n'a plus à
+    l'être : le pupitre coupe les tracés sur le bord, côté PC, et le dit.
+    Le test lit le HP-GL produit, pas l'état d'une case.
+    """
+    import re
+    _carre(fenetre)
+    fenetre.spn_mx.setValue(100.0)
+    fenetre.spn_my.setValue(100.0)
+    fenetre.spn_x.setValue(-20.0)
+    fenetre.spn_y.setValue(-10.0)
+    fenetre._recalculer()
+    assert fenetre.deborde
+    programmes, _gains, ecrete = fenetre._preparer_envoi()
+    assert len(programmes) == 1
+    xs, ys = [], []
+    for args in re.findall(r"P[UD]([-\d,]*);", programmes[0][1]):
+        v = [int(a) for a in args.split(",") if a]
+        xs += v[0::2]
+        ys += v[1::2]
+    assert xs, "aucun tracé dans le programme"
+    assert min(xs) >= 0 and min(ys) >= 0, (
+        f"coordonnées négatives envoyées : x min {min(xs)}, y min {min(ys)}")
+    assert max(xs) <= 4000 and max(ys) <= 4000, "au-delà du média"
+    # Rectangle de 60 × 40 glissé de −20, −10 : le bas (60) et la gauche
+    # (40) sortent entièrement, plus 20 du haut et 10 de la droite.
+    assert abs(ecrete - 130.0) < 0.01, f"{ecrete:.1f} mm retirés au lieu de 130"
+    fenetre.spn_x.setValue(5.0)
+    fenetre.spn_y.setValue(5.0)
+
+
+def test_lenvoi_demande_dabord_si_la_machine_ecoute(fenetre):
+    """Hors READY la machine avale les octets sans rien tracer : l'envoi
+    doit demander `OH;` AVANT d'écrire, sur le même descripteur.
+
+    C'était le garde-fou de svg2hpgl et d'envoyer_hpgl (règle 3 du dépôt),
+    absent du pupitre : case « appliquer au tracé » décochée, rien ne
+    parlait à la machine avant les octets, et « N octets envoyés »
+    s'affichait sur un travail qui n'avait rien tracé.
+    """
+    import svg2hpgl as noyau
+    _carre(fenetre)
+    fenetre.spn_x.setValue(5.0)
+    fenetre.spn_y.setValue(5.0)
+    fenetre.chk_regler.setChecked(False)
+    fenetre._recalculer()
+    assert not fenetre.deborde
+
+    envoyes = []
+    vrais = (noyau.limites_machine, noyau.envoyer, os.open, os.close,
+             pupitre.QMessageBox)
+    noyau.envoyer = lambda prog, fd=None: envoyes.append(prog) or len(prog)
+    os.open = lambda *a, **k: 99
+    os.close = lambda fd: None
+    pupitre.QMessageBox = _BoiteMuette
+    _BoiteMuette.appels = []
+    try:
+        noyau.limites_machine = lambda fd=None, **k: None      # muette
+        fenetre._envoyer()
+        assert not envoyes, "envoyé alors que la machine ne répond pas à OH;"
+        assert any(t == "Machine muette" for _g, t in _BoiteMuette.appels), (
+            f"le silence n'est pas expliqué : {_BoiteMuette.appels}")
+
+        noyau.limites_machine = lambda fd=None, **k: fenetre.media
+        fenetre._envoyer()
+        assert len(envoyes) == 1, "la machine répond et rien ne part"
+    finally:
+        (noyau.limites_machine, noyau.envoyer, os.open, os.close,
+         pupitre.QMessageBox) = vrais
+        fenetre.chk_regler.setChecked(True)
+
+
+def test_les_reglages_machine_muets_ne_sont_pas_ecrits(fenetre):
+    """Un réglage qui n'a pas répondu à la lecture ne doit pas être écrit.
+
+    Exécuté le 03/09/2026 : avec STEP PASS seul lu, « Appliquer à la
+    machine » écrivait sept valeurs par défaut — OFFSET FORCE 0, TOOL UP
+    SPEED 5 cm/s, TOOL UP MOVE désactivé… — et annonçait « tous
+    conformes ». Une valeur qui n'a pas été lue n'est pas une valeur.
+    """
+    import conditions
+    ecrits = []
+    vrais = (conditions.regler_machine, conditions.lire_machine,
+             os.open, os.close)
+    conditions.regler_machine = (
+        lambda fd, p, v, patience=30: ecrits.append((p, v)) or ["0"])
+    conditions.lire_machine = (
+        lambda fd, p, delai=0.8: [ecrits[-1][1]] if ecrits else [])
+    os.open = lambda *a, **k: 99
+    os.close = lambda fd: None
+    try:
+        fenetre.machine_lue = {conditions.PAS: 1}
+        fenetre.widgets_machine[conditions.PAS].setValue(1)
+        for p, w in fenetre.widgets_machine.items():
+            w.setEnabled(p in fenetre.machine_lue)
+        fenetre._ecrire_machine()
+        assert not ecrits, (
+            f"écrits sans avoir été lus : "
+            f"{[conditions.REGLAGES_MACHINE[p][0] for p, _ in ecrits]}")
+        # Et ce qui a été lu puis changé doit partir, lui.
+        fenetre.widgets_machine[conditions.PAS].setValue(3)
+        fenetre._ecrire_machine()
+        assert ecrits == [(conditions.PAS, 3)], f"écrit : {ecrits}"
+    finally:
+        (conditions.regler_machine, conditions.lire_machine,
+         os.open, os.close) = vrais
+        fenetre.machine_lue = {}
+
+
+def test_une_plume_remet_loffset_a_zero(fenetre):
+    """Lire une condition « plume » ne doit pas garder l'offset d'une autre.
+
+    La machine ne rend pas d'offset pour une plume. Le champ gardait alors
+    celui de la condition lue avant : déclarer ensuite une lame sur cette
+    condition et « Appliquer » y écrivait l'offset d'une autre, sans un
+    mot.
+    """
+    import conditions as M
+    etats = {1: dict(outil=1, offset=3, vitesse=200, force=8,
+                     acceleration=2, debordement=40),
+             2: dict(outil=9, vitesse=100, force=2,
+                     acceleration=2, debordement=0)}
+    vrais = (M.lire_condition, os.path.exists)
+    M.lire_condition = lambda condition=1, periph=M.PERIPH: etats[condition]
+    os.path.exists = lambda c: True if c == M.PERIPH else vrais[1](c)
+    try:
+        fenetre.cmb_cond.setCurrentIndex(0)
+        fenetre._lire_condition(silencieux=True)
+        assert fenetre.spn_offset.value() == 3
+        fenetre.cmb_cond.setCurrentIndex(1)
+        fenetre._lire_condition(silencieux=True)
+        assert fenetre.cmb_outil.currentText() == "Stylo feutre"
+        assert fenetre.spn_offset.value() == 0, (
+            f"la plume hérite l'offset {fenetre.spn_offset.value()} de la "
+            f"condition 1")
+    finally:
+        M.lire_condition, os.path.exists = vrais
+        fenetre.cmb_cond.setCurrentIndex(0)
+        fenetre.cmb_outil.setCurrentText("CB09U")
+
+
+def test_garder_la_source_ne_lit_pas_une_image_comme_du_texte(fenetre):
+    """Le geste qui mourait, appelé cette fois pour de vrai.
+
+    `test_ouvrir_une_image_ne_meurt_pas_en_silence` rejouait la séquence
+    à la main dans le test, sans appeler le pupitre : la faute remise
+    dans `_ouvrir` n'y changeait rien. Un test qui n'appelle pas ce qu'il
+    surveille ne surveille rien — d'où `_garder_la_source`, et ce test.
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory() as dossier:
+        chemin = os.path.join(dossier, "motif.jpg")
+        with open(chemin, "wb") as f:
+            f.write(b"\xff\xd8\xff\xe0" + bytes(range(256)) * 4)
+        fenetre._garder_la_source(chemin)
+        assert fenetre.svg_source is None, (
+            "une image a été gardée comme du texte")
+        assert fenetre.image_source, "les octets de l'image ne sont pas gardés"
+
+        chemin = os.path.join(dossier, "dessin.svg")
+        with open(chemin, "w", encoding="utf-8") as f:
+            f.write("<svg/>")
+        fenetre._garder_la_source(chemin)
+        assert fenetre.svg_source == "<svg/>"
+        assert fenetre.image_source is None
 
 
 def lancer():

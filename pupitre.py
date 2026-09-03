@@ -10,10 +10,10 @@ Le média est interrogé à la machine (`OH;`), comme le fait le logiciel
 d'origine — sa taille dépend de la feuille chargée et de la position des
 galets, pas du modèle de traceur.
 
-Non fait ici, et assumé : la MOSAÏQUE (découper un grand dessin en
-panneaux). Elle demande de couper les polylignes à la frontière de chaque
-panneau, ce qui est le seul morceau délicat de tout ça et mérite d'être
-traité à part.
+La mosaïque (découper un grand dessin en panneaux) vit dans `mosaique.py`,
+le contour de découpe dans `contour.py`, les rôles par couleur dans
+`roles.py`, le print & cut dans `arms.py`, les projets dans `projet.py` :
+ce fichier ne porte que l'interface, et appelle.
 """
 
 import math
@@ -273,15 +273,20 @@ class Apercu(QWidget):
     def _cadrage(self):
         """(k, ox, oy) : échelle et origine de l'aperçu, zoom compris."""
         mx, my = self.media
-        vx, vy = mx, my
+        # Cadrage sur l'UNION du média et du dessin, des DEUX côtés : depuis
+        # le 03/09/2026 une origine négative est permise, et un dessin
+        # glissé sous zéro doit rester visible — c'est là qu'on choisit ce
+        # qu'on sacrifie.
+        x_lo, y_lo, x_hi, y_hi = 0.0, 0.0, mx, my
         if self.emprise:
-            vx = max(vx, self.emprise[2])
-            vy = max(vy, self.emprise[3])
+            x_lo, y_lo = min(x_lo, self.emprise[0]), min(y_lo, self.emprise[1])
+            x_hi, y_hi = max(x_hi, self.emprise[2]), max(y_hi, self.emprise[3])
+        vx, vy = x_hi - x_lo, y_hi - y_lo
         marge = 14
         k = min((self.width() - 2 * marge) / max(vx, 1e-6),
                 (self.height() - 2 * marge) / max(vy, 1e-6)) * self.zoom
-        ox = (self.width() - vx * k) / 2 + self.decalage.x()
-        oy = (self.height() + vy * k) / 2 + self.decalage.y()
+        ox = (self.width() - vx * k) / 2 - x_lo * k + self.decalage.x()
+        oy = (self.height() + vy * k) / 2 + y_lo * k + self.decalage.y()
         return k, ox, oy
 
     def wheelEvent(self, e):
@@ -677,12 +682,15 @@ class Pupitre(QWidget):
         # envoi, et mettait plusieurs secondes à apparaître.
         #
         # La zone utile est demandée dès que la fenêtre est à l'écran ;
-        # les conditions attendent qu'on ouvre l'onglet Outil.
+        # les conditions attendent qu'on ouvre l'onglet Outil. Une lecture
+        # de condition traînait encore ici (cinq lectures TC, puis
+        # fermeture, puis OH; sur un autre descripteur) : exactement la
+        # salve TC avant OH; qu'envoyer_hpgl.py documente comme rendant
+        # OH; muet. Retirée le 03/09/2026.
         self._conditions_lues = False
         self.onglets.currentChanged.connect(self._onglet_change)
         QTimer.singleShot(0, self._ajuster_largeurs)
         QTimer.singleShot(0, lambda: self._interroger_media(silencieux=True))
-        self._lire_condition(silencieux=True)
 
     def _entete(self):
         """Titre et état de liaison.
@@ -1151,21 +1159,26 @@ class Pupitre(QWidget):
 
         self.spn_tb57a = self._entier(0, 9, 1)
         self.spn_tb57b = self._entier(0, 9, 1)
-        self.spn_tb55 = self._entier(0, 9, 1)
+        self.spn_tb52 = self._entier(0, 9, 2)
         for w in (self.spn_tb57a, self.spn_tb57b):
             w.setToolTip(
                 "TB57 porte un MODE — Cutting Master 3 nomme une routine\n"
-                "AccumPCode_TB57_MODE, et ne garde pas TB57 en constante.\n"
-                "C'est le paramètre qu'il reste à éprouver.")
-        self.spn_tb55.setToolTip(
-            "TB55 ne porte PAS le type de repère : c'est une constante\n"
-            "valant 1 dans Cutting Master 3 comme dans Graphtec Studio.")
+                "AccumPCode_TB57_MODE. Hypothèse du 03/09/2026 : le nombre\n"
+                "de blocs de repères en X et Y (mode segment), d'où 1,1\n"
+                "partout pour quatre repères. Probablement rien à y gagner.")
+        self.spn_tb52.setToolTip(
+            "TB52 porte très probablement le TYPE de repère : documenté\n"
+            "ainsi côté Silhouette (fabriqué par Graphtec), envoyé à 2 par\n"
+            "Cutting Master 3 et VinylMaster pour un repère de type 2.\n"
+            "La capture de Studio envoyait 1 à une machine réglée MARK\n"
+            "TYPE=2 : c'est l'essai qui manque. Mettre la valeur du\n"
+            "MARK TYPE du panneau. TB55, lui, reste à 1 : constant partout.")
         rang_tb = QHBoxLayout()
         rang_tb.addWidget(QLabel("TB57"))
         rang_tb.addWidget(self.spn_tb57a)
         rang_tb.addWidget(self.spn_tb57b)
-        rang_tb.addWidget(QLabel("TB55"))
-        rang_tb.addWidget(self.spn_tb55)
+        rang_tb.addWidget(QLabel("TB52"))
+        rang_tb.addWidget(self.spn_tb52)
         cadre_tb = QWidget()
         cadre_tb.setLayout(rang_tb)
         pose(cadre_tb)
@@ -1421,12 +1434,22 @@ class Pupitre(QWidget):
         self.chk_regler = QCheckBox("appliquer aussi au moment du tracé")
         self.chk_regler.setChecked(True)
         self.chk_regler.setToolTip(
-            "Coché, les réglages ci-dessus sont posés juste avant chaque\n"
-            "envoi. Décoché, le traceur garde ce qu'il a — ce qui est sans\n"
-            "danger, les conditions étant PERSISTANTES dans la machine.\n"
+            "Coché, outil, offset, débordement, vitesse et accélération\n"
+            "sont écrits dans la condition juste avant chaque envoi, et\n"
+            "RELUS. La force, elle, part dans le fichier (FS) : elle vaut\n"
+            "le temps du travail et ne modifie pas la condition.\n"
+            "Décoché, le traceur garde ce qu'il a — les conditions sont\n"
+            "PERSISTANTES. Dans les deux cas l'envoi vérifie d'abord que\n"
+            "la machine répond (OH;).\n"
             "Pour agir maintenant, utiliser « Appliquer maintenant ».")
 
         b_lire_c = QPushButton("Lire la condition")
+        b_lire_c.setToolTip(
+            "Relit la condition choisie ET le résumé des huit (vidage\n"
+            "complet de la machine).\n\n"
+            "À ne PAS faire juste avant un envoi : après ce vidage la\n"
+            "machine reste muette des dizaines de secondes (piège n° 6 du\n"
+            "README). Attendre, ou l'envoi s'annulera sur « machine muette ».")
         b_lire_c.clicked.connect(lambda: (self._resumer_conditions(),
                                           self._lire_condition()))
         b_appl_c = QPushButton("Appliquer maintenant")
@@ -1643,7 +1666,18 @@ class Pupitre(QWidget):
         if rep != QMessageBox.Ok:
             return
         try:
-            envoye = noyau.envoyer(programme)
+            fd = os.open(machine.PERIPH, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                # Hors READY la machine avale les octets sans rien tracer :
+                # on demande OH; d'abord, sur le descripteur même de l'envoi.
+                if noyau.limites_machine(fd=fd) is None:
+                    raise RuntimeError(
+                        "pas de réponse à OH; — média chargé et panneau sur "
+                        "READY ? Hors de cet état la machine avale les "
+                        "octets sans rien tracer.")
+                envoye = noyau.envoyer(programme, fd=fd)
+            finally:
+                os.close(fd)
         except Exception as e:
             QMessageBox.critical(self, "Envoi impossible", str(e))
             return
@@ -2350,7 +2384,8 @@ class Pupitre(QWidget):
             f"secondes, à la recherche de repères espacés de "
             f"{av:g} mm dans l'avance et {ch:g} mm sous le chariot.\n\n"
             f"Protocole : TB57,{self.spn_tb57a.value()},"
-            f"{self.spn_tb57b.value()} et TB55,{self.spn_tb55.value()}.\n\n"
+            f"{self.spn_tb57b.value()} et TB52,{self.spn_tb52.value()} "
+            f"(TB55 reste à 1).\n\n"
             f"Ce chemin N'A JAMAIS ABOUTI : la machine cherche, mais aucune "
             f"détection pilotée par le PC n'a été menée à son terme. Celles "
             f"qui ont réussi sont passées par le panneau.\n\n"
@@ -2362,7 +2397,7 @@ class Pupitre(QWidget):
             annonces, journal = arms.scanner(
                 av, ch, branche=self.spn_branche_arms.value(),
                 epaisseur=self.spn_trait_arms.value(),
-                type_repere=self.spn_tb55.value(),
+                type_repere=self.spn_tb52.value(),
                 tb57=(self.spn_tb57a.value(), self.spn_tb57b.value()),
                 depart=((self.spn_dep_av.value(), self.spn_dep_ch.value())
                         if self.chk_depart.isChecked() else None))
@@ -2413,8 +2448,11 @@ class Pupitre(QWidget):
             if code == code_outil:
                 self.cmb_outil.setCurrentText(nom)
                 break
-        if etat.get("offset") is not None:
-            self.spn_offset.setValue(etat["offset"])
+        # Pas d'offset dans la réponse : une plume, qui n'en a pas. Le
+        # champ repart à ZÉRO au lieu de garder celui de la condition lue
+        # avant — sinon « Appliquer » sur cette condition, après y avoir
+        # déclaré une lame, écrivait l'offset d'une autre condition.
+        self.spn_offset.setValue(self._offset_lu(etat))
         self.spn_vit.setValue(max(1, int(round(etat["vitesse"] / 10))))
         if etat.get("force") is not None:
             self.spn_force.setValue(etat["force"])
@@ -2433,6 +2471,54 @@ class Pupitre(QWidget):
         self.cmb_profil.blockSignals(False)
         self.lbl_profil.setText("")
 
+    def _regler_condition(self, fd, condition, force=None):
+        """Écrit outil + offset, débordement, vitesse, accélération — et la
+        force si on la donne — dans la condition, et RELIT chacun.
+
+        Rend la liste `(nom, demandé, obtenu, conforme)`. UN seul chemin
+        pour « Appliquer maintenant » et pour l'envoi : deux copies
+        existaient, et toutes deux écrivaient l'outil, l'offset et le
+        débordement sans les relire — la seule commande à deux champs
+        était aussi la seule qu'on croyait sur parole.
+        """
+        import conditions
+        rendu = conditions.appliquer_outil(
+            fd, conditions.OUTILS[self.cmb_outil.currentText()],
+            self.spn_offset.value(), condition=condition)
+        rendu.append(conditions.appliquer_debordement(
+            fd, self.spn_debord.value(), condition=condition))
+        rendu += conditions.appliquer(vitesse=self.spn_vit.value(),
+                                      force=force,
+                                      acceleration=self.spn_accel.value(),
+                                      condition=condition, fd=fd)
+        return rendu
+
+    def _noter_condition(self, cond):
+        """Met le résumé de la condition à jour d'après ce qu'on vient d'y
+        écrire — SANS relire le vidage complet, qui laisse la machine
+        muette derrière lui. Le point de la condition active est gardé."""
+        i = cond - 1
+        actif = " ●" if "●" in self.cmb_cond.itemText(i) else ""
+        outil = self.cmb_outil.currentText()
+        self.cmb_cond.setItemText(
+            i, f"{cond}{actif} · {outil} · {self.spn_vit.value()} cm/s · "
+               f"F{self.spn_force.value()}")
+        self.resume_conditions[i] = (
+            f"condition {cond}" + ("  (active)" if actif else "")
+            + f" : {outil}, {self.spn_vit.value()} cm/s, force "
+              f"{self.spn_force.value()}, accél. {self.spn_accel.value()}"
+            + (f", offset {self.spn_offset.value()}"
+               if self.spn_offset.isEnabled() else ""))
+
+    @staticmethod
+    def _offset_lu(etat):
+        """L'offset d'une condition lue : le sien, ou 0 pour une plume.
+
+        Jamais la valeur qui traîne dans le champ — elle vient d'une
+        autre condition.
+        """
+        return etat["offset"] if etat.get("offset") is not None else 0
+
     def _appliquer_condition(self):
         """Pose la condition MAINTENANT, et relit chaque valeur."""
         import conditions as M
@@ -2443,18 +2529,15 @@ class Pupitre(QWidget):
             QMessageBox.warning(self, "Traceur", str(e))
             return
         try:
-            M.regler_outil(fd, M.OUTILS[self.cmb_outil.currentText()],
-                           condition=cond, offset=self.spn_offset.value())
-            d = int(round(self.spn_debord.value() * 200))
-            M.regler(fd, M.DEBORDEMENT, f"{d},{d}", condition=cond)
-            rendu = M.appliquer(vitesse=self.spn_vit.value(),
-                                force=self.spn_force.value(),
-                                acceleration=self.spn_accel.value(),
-                                condition=cond, fd=fd)
+            rendu = self._regler_condition(fd, cond,
+                                           force=self.spn_force.value())
+        except Exception as e:
+            QMessageBox.warning(self, "Traceur", str(e))
+            return
         finally:
             os.close(fd)
         rates = [n for n, _d, _o, ok in rendu if not ok]
-        self._resumer_conditions()
+        self._noter_condition(cond)
         self.lbl_condition.setText(
             f"condition {cond} appliquée et relue"
             + (f" — NON RETENU : {', '.join(rates)}" if rates
@@ -2540,16 +2623,15 @@ class Pupitre(QWidget):
         rien, et masquerait ce qu'on modifie vraiment.
         """
         import conditions as M
-        echelles = {p: e for p, _l, _pl, e, _s, _b in self.CHAMPS_MACHINE}
-        voulu = {}
-        for p, w in self.widgets_machine.items():
-            voulu[p] = (w.currentData() if isinstance(w, QComboBox)
-                        else w.value() * echelles.get(p, 1))
-        change = {p: v for p, v in voulu.items()
-                  if getattr(self, "machine_lue", {}).get(p) != v}
+        lus = getattr(self, "machine_lue", {})
+        muets = [p for p in self.widgets_machine if p not in lus]
+        change = self._a_ecrire()
+        rappel_muets = ("" if not muets else
+                        " — non écrits faute d'avoir été lus : "
+                        + ", ".join(M.REGLAGES_MACHINE[p][0] for p in muets))
         if not change:
             self.lbl_machine.setText("rien à écrire : tout est déjà à cette "
-                                     "valeur.")
+                                     "valeur" + rappel_muets + ".")
             return
         try:
             fd = os.open(M.PERIPH, os.O_RDWR | os.O_NONBLOCK)
@@ -2571,13 +2653,33 @@ class Pupitre(QWidget):
         self.lbl_machine.setText(
             f"{len(rendu)} écrit(s) et relu(s)"
             + (f" — NON RETENU : {', '.join(rates)}" if rates else
-               ", tous conformes."))
+               ", tous conformes") + rappel_muets + ".")
         if rates:
             QMessageBox.warning(
                 self, "Réglage non retenu",
                 "La machine n'a pas retenu : " + ", ".join(rates)
                 + "\n\nElle écrête sans le dire quand une valeur sort de "
                   "sa plage.")
+
+    def _a_ecrire(self):
+        """Les réglages machine à écrire : LUS, et différents de la lecture.
+
+        Une valeur qui n'a PAS été lue n'est pas une valeur : le champ
+        montre son défaut, pas l'état du traceur, et l'écrire poserait ce
+        défaut en croyant obéir. Exécuté le 03/09/2026 sur une lecture
+        partielle (STEP PASS seul) : sept réglages partaient à zéro ou au
+        premier choix de la liste, et le libellé disait « tous
+        conformes ». Un réglage muet à la lecture reste donc muet ici.
+        """
+        echelles = {p: e for p, _l, _pl, e, _s, _b in self.CHAMPS_MACHINE}
+        lus = getattr(self, "machine_lue", {})
+        voulu = {}
+        for p, w in self.widgets_machine.items():
+            if p not in lus:
+                continue
+            voulu[p] = (w.currentData() if isinstance(w, QComboBox)
+                        else w.value() * echelles.get(p, 1))
+        return {p: v for p, v in voulu.items() if lus.get(p) != v}
 
     def _reel(self, mini, maxi, val, suffixe=" mm"):
         s = QDoubleSpinBox()
@@ -2645,24 +2747,7 @@ class Pupitre(QWidget):
         # qui n'était pas attrapée, et l'ouverture mourait là — après avoir
         # posé le dessin, mais avant de l'afficher. Christophe voyait donc
         # « rien n'apparaît », sans le moindre message.
-        self.svg_source = None
-        self.image_source = None
-        if chemin.lower().endswith((".png", ".jpg", ".jpeg")):
-            # Les OCTETS, pour que le projet puisse les reprendre. Les
-            # lire comme du texte levait une UnicodeDecodeError ; ne rien
-            # garder du tout donnait un projet vide, qui refusait de se
-            # rouvrir. Les deux fautes se suivaient.
-            import base64 as _b64
-            try:
-                self.image_source = _b64.b64encode(
-                    open(chemin, "rb").read()).decode()
-            except OSError:
-                self.image_source = None
-        else:
-            try:
-                self.svg_source = open(chemin, encoding="utf-8").read()
-            except (OSError, UnicodeDecodeError):
-                self.svg_source = None
+        self._garder_la_source(chemin)
         self.empreinte_export = None      # un dessin neuf n'a pas de feuille
         self.lbl_fichier.setText(os.path.basename(chemin) +
                                  ("\n⚠ " + "\n⚠ ".join(avertissements)
@@ -2674,6 +2759,31 @@ class Pupitre(QWidget):
         # Un dessin neuf mérite un cadrage neuf ; un simple réglage, non.
         self.apercu.reinitialiser_vue()
         self._recalculer()
+
+    def _garder_la_source(self, chemin):
+        """Garde le fichier ouvert pour le projet : le SVG en texte, une
+        image en octets.
+
+        Les OCTETS d'une image, pour que le projet puisse les reprendre.
+        Les lire comme du texte levait une UnicodeDecodeError ; ne rien
+        garder du tout donnait un projet vide, qui refusait de se
+        rouvrir. Les deux fautes se suivaient. C'est une méthode à part
+        pour que le test l'APPELLE au lieu d'en rejouer la séquence.
+        """
+        self.svg_source = None
+        self.image_source = None
+        if chemin.lower().endswith((".png", ".jpg", ".jpeg")):
+            import base64 as _b64
+            try:
+                self.image_source = _b64.b64encode(
+                    open(chemin, "rb").read()).decode()
+            except OSError:
+                self.image_source = None
+        else:
+            try:
+                self.svg_source = open(chemin, encoding="utf-8").read()
+            except (OSError, UnicodeDecodeError):
+                self.svg_source = None
 
     def _traine(self, dx, dy):
         """Le dessin a été traîné de (dx, dy) millimètres dans l'aperçu.
@@ -2778,16 +2888,19 @@ class Pupitre(QWidget):
             self.colonne.setMaximumWidth(besoin + 60)
 
     def _onglet_change(self, index):
-        """Lit les conditions à la PREMIÈRE ouverture de l'onglet Outil.
+        """Lit la condition choisie à la PREMIÈRE ouverture de l'onglet Outil.
 
         Le vidage TC2009,5 coûte plusieurs secondes et laisse la machine
-        muette derrière lui. Le faire au démarrage, c'était le faire même
-        quand on vient seulement tracer un dessin.
+        muette derrière lui — plus de 44 s mesurées, c'est le piège n° 6 du
+        README. Il se lançait ici automatiquement, c'est-à-dire dans le
+        flux normal juste avant un envoi. Il ne part plus que sur « Lire
+        la condition », dont l'infobulle prévient. Ici on ne fait que les
+        cinq petites lectures TC2002 de la condition courante.
         """
         if self._conditions_lues or self.onglets.tabText(index) != "Outil":
             return
         self._conditions_lues = True
-        self._resumer_conditions()
+        self._lire_condition(silencieux=True)
 
     def _interroger_media(self, silencieux):
         limites = noyau.limites_machine()
@@ -2810,6 +2923,15 @@ class Pupitre(QWidget):
             return
         self.spn_ech.setValue(100.0)
         self._recalculer()
+        # Une origine négative (permise depuis le 03/09/2026 pour glisser
+        # un dessin trop grand) ne LIBÈRE pas de place : « média − 2 ×
+        # origine » lui en donnait 100 mm de plus à −50, et le dessin
+        # ajusté débordait des deux côtés. Ajuster, c'est faire tenir : on
+        # ramène d'abord l'origine sur la feuille.
+        if self.spn_x.value() < 0:
+            self.spn_x.setValue(0.0)
+        if self.spn_y.value() < 0:
+            self.spn_y.setValue(0.0)
         x0, y0, x1, y1 = noyau.cadre(self.calcule)
         dispo_x = self.spn_mx.value() - 2 * self.spn_x.value()
         dispo_y = self.spn_my.value() - 2 * self.spn_y.value()
@@ -2832,6 +2954,17 @@ class Pupitre(QWidget):
         p = noyau.dupliquer(p, self.spn_rang.value(), self.spn_col.value(),
                             self.spn_ex.value(), self.spn_ey.value())
         return noyau.recadrer(p, self.spn_x.value(), self.spn_y.value())
+
+    def _hors_zone(self, cadre):
+        """Le cadre sort-il de la zone utile ?
+
+        x0/y0 < 0 compte aussi : une origine négative (glissée là exprès
+        pour amener sous la pince un morceau qui dépassait de l'autre
+        côté) sort tout autant de la zone utile, côté bas-gauche cette
+        fois. Méthode à part pour que le test puisse casser la règle.
+        """
+        x0, y0, x1, y1 = cadre
+        return x1 > self.media[0] or y1 > self.media[1] or x0 < 0 or y0 < 0
 
     def _panneau_selon_media(self):
         """Panneau = média moins 10 mm de garde sur chaque bord."""
@@ -2900,11 +3033,7 @@ class Pupitre(QWidget):
                 + (f" {len(self.reperes)} repère(s) ARMS reconnu(s) et "
                    f"écarté(s)." if self.reperes else ""))
         x0, y0, x1, y1 = noyau.cadre(self.calcule + self.contour)
-        # x0/y0 < 0 compte aussi : une origine négative (glissée là exprès
-        # pour amener sous la pince un morceau qui dépassait de l'autre
-        # côté) sort tout autant de la zone utile, côté bas-gauche cette
-        # fois.
-        deborde = x1 > self.media[0] or y1 > self.media[1] or x0 < 0 or y0 < 0
+        deborde = self._hors_zone((x0, y0, x1, y1))
 
         panneaux = self._panneaux()
         if panneaux:
@@ -2998,8 +3127,11 @@ class Pupitre(QWidget):
             suite = QMessageBox.warning(
                 self, "Le dessin dépasse la feuille",
                 "Le dessin (ou un panneau, en mosaïque) déborde de la zone "
-                "utile du média.\n\nCe qui dépasse ne sera pas tracé : la "
-                "pièce sortira incomplète.\n\nEnvoyer quand même ?",
+                "utile du média.\n\nCe qui dépasse est RETIRÉ avant l'envoi : "
+                "chaque tracé est coupé exactement sur le bord de la zone "
+                "utile, et la machine ne reçoit aucune coordonnée hors zone. "
+                "Un contour fermé coupé devient ouvert. La pièce sortira "
+                "incomplète.\n\nEnvoyer quand même ?",
                 QMessageBox.Ok | QMessageBox.Cancel, QMessageBox.Cancel)
             if suite != QMessageBox.Ok:
                 return
@@ -3020,6 +3152,114 @@ class Pupitre(QWidget):
             if suite != QMessageBox.Ok:
                 return
 
+        try:
+            programmes, gains, ecrete = self._preparer_envoi()
+        except ValueError as e:
+            QMessageBox.warning(self, "Rien à envoyer", str(e))
+            return
+        condition = self.cmb_cond.currentIndex() + 1
+        avant = sum(g[0] for g in gains)
+
+        # UN SEUL descripteur pour vérifier, régler PUIS envoyer. Le pupitre
+        # en ouvrait trois d'affilée — outil, conditions, envoi — et fermer
+        # /dev/usb/lp0 entre deux étapes rend la machine muette pour des
+        # dizaines de secondes. Le correctif avait été porté à
+        # envoyer_hpgl.py le 11/08/2026 et OUBLIÉ ici, où il manquait le
+        # plus : c'est le pupitre qu'on utilise.
+        import conditions
+        regle = ""
+        fd = None
+        try:
+            fd = os.open(conditions.PERIPH, os.O_RDWR | os.O_NONBLOCK)
+            # LA MACHINE ÉCOUTE-T-ELLE ? `OH;` avant toute salve TC, sur le
+            # descripteur même de l'envoi. Hors READY elle avale les octets
+            # sans rien tracer, et « N octets envoyés » aurait été un
+            # mensonge : c'était le garde-fou de svg2hpgl et
+            # d'envoyer_hpgl, et il manquait ici — règle 3 du dépôt.
+            if not self._machine_ecoute(fd):
+                return
+            if self.chk_regler.isChecked():
+                rendu = self._regler_condition(fd, condition)
+                douteux = [n for n, _, _, ok in rendu if not ok]
+                if douteux:
+                    QMessageBox.warning(
+                        self, "Réglage non retenu",
+                        "La machine n'a pas retenu : " + ", ".join(douteux)
+                        + "\n\nEnvoi annulé : tracer avec des réglages "
+                          "qu'on croit posés et qui ne le sont pas gâche "
+                          "le média.")
+                    return
+                self._noter_condition(condition)
+                regle = (f"condition {condition} réglée et relue "
+                         f"({self.cmb_outil.currentText()}, "
+                         f"{self.spn_vit.value()} cm/s, accél. "
+                         f"{self.spn_accel.value()}, débordement "
+                         f"{self.spn_debord.value():g} mm ; force "
+                         f"{self.spn_force.value()} par FS) — ")
+            envoye = 0
+            for rang, (nom, prog) in enumerate(programmes):
+                if rang:
+                    rep = QMessageBox.question(
+                        self, "Feuille suivante",
+                        f"{nom} : charger une feuille neuve, attendre "
+                        f"READY,\npuis confirmer pour l'envoyer.\n\n"
+                        f"Les croix de la bande de recouvrement servent à "
+                        f"raccorder les panneaux.",
+                        QMessageBox.Ok | QMessageBox.Cancel)
+                    if rep != QMessageBox.Ok:
+                        self.info.setText(
+                            f"interrompu après {rang} panneau(x) sur "
+                            f"{len(programmes)}")
+                        return
+                envoye += noyau.envoyer(prog, fd=fd)
+        except Exception as e:
+            QMessageBox.critical(self, "Envoi impossible", str(e))
+            return
+        finally:
+            if fd is not None:
+                os.close(fd)
+        gain = sum(g[1] for g in gains) / len(gains) if gains else 0
+        combien = (f"{len(programmes)} panneaux, " if len(programmes) > 1
+                   else "")
+        self.info.setText(f"{regle}{combien}{envoye} octets envoyés — "
+                          f"trajet à vide {avant:.0f} mm ({gain:.0f} % gagné)"
+                          + (f" — {ecrete:.0f} mm de tracé retirés hors de "
+                             f"la zone utile" if ecrete else ""))
+
+    def _machine_ecoute(self, fd):
+        """`OH;` sur le descripteur de l'envoi : la machine répond-elle, et
+        sur le média que l'aperçu a supposé ? Explique et rend False sinon."""
+        limites = noyau.limites_machine(fd=fd)
+        if limites is None:
+            QMessageBox.warning(
+                self, "Machine muette",
+                "Pas de réponse à OH; : envoi annulé.\n\nLe traceur "
+                "est-il allumé, un média chargé, et le panneau sur "
+                "READY ? Hors de cet état il avale les octets sans rien "
+                "tracer. Après « Lire la condition » ou « Lire les "
+                "réglages ARMS », attendre une minute.")
+            return False
+        if any(abs(l - m) > 1.0 for l, m in zip(limites, self.media)):
+            # L'aperçu, le débordement et l'écrêtage ont été calculés sur
+            # un autre média que celui que la machine annonce.
+            QMessageBox.warning(
+                self, "Le média a changé",
+                f"La machine annonce {limites[0]:.1f} × {limites[1]:.1f} "
+                f"mm ; l'aperçu a été calculé sur {self.media[0]:.1f} × "
+                f"{self.media[1]:.1f}.\n\nEnvoi annulé : « Interroger la "
+                f"machine » (cadre Média) refait le calcul.")
+            return False
+        return True
+
+    def _preparer_envoi(self):
+        """Les programmes HP-GL à envoyer, SANS parler à la machine.
+
+        Rend `(programmes, gains, ecrete)` : une liste `(nom, texte)`, un
+        trajet à vide et un gain par programme, et la longueur de tracé
+        retirée par l'écrêtage. Lève ValueError s'il ne reste rien. Séparé
+        de `_envoyer` pour être éprouvé hors machine — l'écrêtage côté PC
+        se vérifie sur le texte produit, pas sur du papier.
+        """
         # La correction mesurée : elle ne touche QUE ce qui part au
         # traceur. L'appliquer au pipeline déplacerait aussi la feuille à
         # imprimer, donc corrigerait un écart en le recréant.
@@ -3058,106 +3298,82 @@ class Pupitre(QWidget):
         if self.contour:
             roles_envoi = ["contour"] * len(self.contour)
 
-        programmes, gains = [], []
+        coupe, saut = self.spn_coupe.value(), self.spn_saut.value()
+        pointille_contour = bool(self.contour) and METHODES_CONTOUR[
+            self.cmb_contour_methode.currentText()]["pointille"]
+        zone = (0.0, 0.0, self.media[0], self.media[1])
+        deborde = getattr(self, "deborde", False)
+
+        programmes, gains, ecrete = [], [], 0.0
         for nom, morceaux in lots:
-            av = noyau.trajet_a_vide(morceaux)
-            cand = noyau.ordonner(morceaux)
-            ap = noyau.trajet_a_vide(cand)
-            retenu = cand if ap < av else morceaux
-            # APRÈS le réordonnancement : le pointillé multiplie par
-            # vingt le nombre de chemins, et l'ordonnancement est en n².
-            coupe, saut = self.spn_coupe.value(), self.spn_saut.value()
-            if self.contour and METHODES_CONTOUR[
-                    self.cmb_contour_methode.currentText()]["pointille"]:
+            # Les rôles ne s'apparient aux tracés que par l'ORDRE, donc
+            # AVANT le réordonnancement : la version d'avant coupait la
+            # liste après `ordonner`, et perforait alors les mauvais
+            # tracés dès que l'ordre avait changé. Chaque groupe est
+            # ordonné pour lui-même.
+            if pointille_contour:
                 # Le contour a ses propres longueurs. Elles l'emportent :
                 # quand un contour est demandé, c'est LUI qu'on envoie, et
                 # appliquer en plus la perforation générale hacherait deux
                 # fois le même tracé.
-                retenu = noyau.perforer(retenu, self.spn_ctr_coupe.value(),
-                                        self.spn_ctr_saut.value())
+                groupes = [(morceaux, (self.spn_ctr_coupe.value(),
+                                       self.spn_ctr_saut.value()))]
             elif self.chk_perfo.isChecked():
-                retenu = noyau.perforer(retenu, coupe, saut)
-            elif "perforer" in roles_envoi and len(roles_envoi) == len(retenu):
-                # Perforer les SEULS tracés dont la couleur le demande, en
-                # gardant les autres entiers.
-                a_perforer = [t for t, r in zip(retenu, roles_envoi)
-                              if r == "perforer"]
-                entiers = [t for t, r in zip(retenu, roles_envoi)
-                           if r != "perforer"]
-                retenu = entiers + noyau.perforer(a_perforer, coupe, saut)
+                groupes = [(morceaux, (coupe, saut))]
+            elif "perforer" in roles_envoi and len(roles_envoi) == len(morceaux):
+                groupes = [([t for t, r in zip(morceaux, roles_envoi)
+                             if r != "perforer"], None),
+                           ([t for t, r in zip(morceaux, roles_envoi)
+                             if r == "perforer"], (coupe, saut))]
+            else:
+                groupes = [(morceaux, None)]
+
+            av = ap = 0.0
+            retenu = []
+            for traces, perfo in groupes:
+                if not traces:
+                    continue
+                if deborde:
+                    # ÉCRÊTAGE CÔTÉ PC. Ce que fait la machine d'une
+                    # coordonnée hors zone — et surtout d'une coordonnée
+                    # NÉGATIVE — n'a jamais été mesuré : « hors surface » au
+                    # panneau, vecteur écrêté, polyligne jetée, travail en
+                    # pause ? On ne traverse pas une transition qu'on ne
+                    # comprend pas : on coupe ici, exactement sur le bord,
+                    # et la machine ne reçoit que de la zone utile.
+                    avant = _longueur(traces)
+                    traces = mosaique.decouper(traces, zone)
+                    ecrete += avant - _longueur(traces)
+                    if not traces:
+                        continue
+                a = noyau.trajet_a_vide(traces)
+                cand = noyau.ordonner(traces)
+                b = noyau.trajet_a_vide(cand)
+                if b < a:
+                    traces = cand
+                av += a
+                ap += min(a, b)
+                # APRÈS le réordonnancement : le pointillé multiplie par
+                # vingt le nombre de chemins, et l'ordonnancement est en n².
+                if perfo:
+                    traces = noyau.perforer(traces, *perfo)
+                retenu += traces
+            if not retenu:
+                raise ValueError(
+                    f"{nom or 'le dessin'} : plus aucun tracé dans la zone "
+                    f"utile une fois écrêté.")
             prog, _ = noyau.en_hpgl(retenu, condition,
                                     self.spn_force.value(),
                                     self.spn_passages.value(),
                                     self.chk_arms.isChecked())
             programmes.append((nom, prog))
-            gains.append((min(ap, av), (1 - min(ap, av) / av) * 100 if av else 0))
-        avant = sum(g[0] for g in gains)
-        apres = avant
-        programme = programmes[0][1]
+            gains.append((ap, (1 - ap / av) * 100 if av else 0))
+        return programmes, gains, ecrete
 
-        # UN SEUL descripteur pour régler PUIS envoyer. Le pupitre en
-        # ouvrait trois d'affilée — outil, conditions, envoi — et fermer
-        # /dev/usb/lp0 entre deux étapes rend la machine muette pour des
-        # dizaines de secondes. Le correctif avait été porté à
-        # envoyer_hpgl.py le 11/08/2026 et OUBLIÉ ici, où il manquait le
-        # plus : c'est le pupitre qu'on utilise.
-        import conditions
-        regle = ""
-        fd = None
-        try:
-            fd = os.open(conditions.PERIPH, os.O_RDWR | os.O_NONBLOCK)
-            if self.chk_regler.isChecked():
-                # L'offset part avec l'outil : la commande écrit les deux
-                # champs d'un coup, les séparer effacerait l'un des deux.
-                conditions.regler_outil(
-                    fd, conditions.OUTILS[self.cmb_outil.currentText()],
-                    condition=condition,
-                    offset=self.spn_offset.value())
-                d = int(round(self.spn_debord.value() * 200))
-                conditions.regler(fd, conditions.DEBORDEMENT, f"{d},{d}",
-                                  condition=condition)
-                rendu = conditions.appliquer(vitesse=self.spn_vit.value(),
-                                             acceleration=self.spn_accel.value(),
-                                             condition=condition, fd=fd)
-                douteux = [n for n, _, _, ok in rendu if not ok]
-                if douteux:
-                    QMessageBox.warning(
-                        self, "Réglage non retenu",
-                        "La machine n'a pas retenu : " + ", ".join(douteux)
-                        + "\n\nEnvoi annulé : tracer avec des réglages "
-                          "qu'on croit posés et qui ne le sont pas gâche "
-                          "le média.")
-                    return
-                regle = (f"condition {condition} réglée à "
-                         f"{self.spn_vit.value()} cm/s, accél. "
-                         f"{self.spn_accel.value()} — ")
-            envoye = 0
-            for rang, (nom, prog) in enumerate(programmes):
-                if rang:
-                    rep = QMessageBox.question(
-                        self, "Feuille suivante",
-                        f"{nom} : charger une feuille neuve, attendre "
-                        f"READY,\npuis confirmer pour l'envoyer.\n\n"
-                        f"Les croix de la bande de recouvrement servent à "
-                        f"raccorder les panneaux.",
-                        QMessageBox.Ok | QMessageBox.Cancel)
-                    if rep != QMessageBox.Ok:
-                        self.info.setText(
-                            f"interrompu après {rang} panneau(x) sur "
-                            f"{len(programmes)}")
-                        return
-                envoye += noyau.envoyer(prog, fd=fd)
-        except Exception as e:
-            QMessageBox.critical(self, "Envoi impossible", str(e))
-            return
-        finally:
-            if fd is not None:
-                os.close(fd)
-        gain = sum(g[1] for g in gains) / len(gains) if gains else 0
-        combien = (f"{len(programmes)} panneaux, " if len(programmes) > 1
-                   else "")
-        self.info.setText(f"{regle}{combien}{envoye} octets envoyés — "
-                          f"trajet à vide {avant:.0f} mm ({gain:.0f} % gagné)")
+def _longueur(polylignes):
+    """Longueur tracée, en mm — pour dire combien l'écrêtage a retiré."""
+    return sum(math.dist(a, b) for pts, _ in polylignes
+               for a, b in zip(pts, pts[1:]))
 
 
 ICONE = os.path.join(os.path.dirname(os.path.abspath(__file__)),

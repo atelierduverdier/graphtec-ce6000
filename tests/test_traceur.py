@@ -70,17 +70,63 @@ def test_bornes_de_condition():
     Une accélération 4 demandée est appliquée à 3 sans un mot, ce qui a
     d'abord ressemblé à un décalage d'une unité.
     """
-    for parametre, (mini, maxi) in conditions.BORNES.items():
-        for hors in (mini - 1, maxi + 1):
-            try:
-                conditions.regler(None, parametre, hors)
-            except ValueError:
-                continue
-            except Exception:
-                raise AssertionError(
-                    f"paramètre {parametre} : {hors} devrait être refusé "
-                    f"AVANT toute écriture")
-            raise AssertionError(f"paramètre {parametre} : {hors} accepté")
+    # Les valeurs sont NOMMÉES ici, pas tirées de `BORNES` : une première
+    # version itérait sur la table, et passait donc avec `BORNES = {}` —
+    # vérifié le 03/09/2026 en la vidant. Un test qui prend sa référence
+    # dans ce qu'il surveille ne surveille rien.
+    hors_bornes = ((conditions.ACCELERATION, 4), (conditions.ACCELERATION, 0),
+                   (conditions.FORCE, 39), (conditions.FORCE, 0),
+                   (conditions.VITESSE, 641), (conditions.VITESSE, 0))
+    for parametre, hors in hors_bornes:
+        try:
+            conditions.regler(None, parametre, hors)
+        except ValueError:
+            continue
+        except Exception:
+            raise AssertionError(
+                f"paramètre {parametre} : {hors} devrait être refusé "
+                f"AVANT toute écriture")
+        raise AssertionError(f"paramètre {parametre} : {hors} accepté")
+
+
+def test_regler_outil_ne_devine_pas_loffset():
+    """`offset=None` relit l'offset pour le CONSERVER — jamais le deviner.
+
+    Trois cas qui ramenaient le bug historique (offset effacé au choix
+    d'un outil) par une autre porte : machine muette, relecture décalée
+    rendant les champs d'un autre paramètre, et la plume qui n'en a pas.
+    """
+    vrais = (conditions.lire, conditions._ecrire, conditions._etat)
+    envoye = []
+    conditions._ecrire = lambda fd, texte, delai=15.0: envoye.append(texte)
+    conditions._etat = lambda fd, delai=1.0: "0"
+    try:
+        conditions.lire = lambda fd, p, condition=1, **k: []
+        try:
+            conditions.regler_outil(None, 1)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("machine muette : l'outil est écrit avec un "
+                                 "offset deviné, sans un mot")
+        assert not envoye, "quelque chose est parti malgré le silence"
+
+        conditions.lire = lambda fd, p, condition=1, **k: [40, 40]
+        try:
+            conditions.regler_outil(None, 1)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("une relecture décalée (les deux champs "
+                                 "du débordement) a été « conservée »")
+        assert not envoye
+
+        conditions.lire = lambda fd, p, condition=1, **k: [9]   # une plume
+        conditions.regler_outil(None, 1)
+        assert envoye and envoye[0].endswith(",2,1,1,0\x03"), (
+            f"pour une plume l'offset conservé doit valoir 0 : {envoye}")
+    finally:
+        conditions.lire, conditions._ecrire, conditions._etat = vrais
 
 
 # ======================================================================
@@ -1006,6 +1052,14 @@ def test_sequence_de_scan_est_calculee():
     assert "TB57,1,1" in seq, "valeur par défaut de TB57 perdue"
     assert "TB57,2,0" in arms.sequence_scan(190.0, 140.0, tb57=(2, 0)), (
         "TB57 est figé dans la séquence — impossible d'éprouver son mode")
+
+    # Le type de repère part dans TB52 (03/09/2026), TB55 reste à 1 : c'est
+    # une constante chez Studio, CM3, VinylMaster et Silhouette, et TB52
+    # est documenté « type de repère » chez Silhouette.
+    assert "TB52,2" in seq and "TB55,1" in seq, "TB52 ne porte pas le type"
+    un = arms.sequence_scan(190.0, 140.0, type_repere=1)
+    assert "TB52,1" in un and "TB55,1" in un, (
+        "changer le type doit changer TB52, et TB55 seulement")
 
 
 def test_annonce_poussee_nest_jamais_avalee():

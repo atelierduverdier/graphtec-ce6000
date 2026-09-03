@@ -278,13 +278,29 @@ def regler_outil(fd, code, condition=1, offset=None, patience=30):
     une propriété du réglage ». Deux indices concordants écartés d'une
     phrase, faute d'avoir cherché ce qu'ils avaient en commun.
     """
-    if offset is None:
+    relu = offset is None
+    if relu:
         actuel = lire(fd, OUTIL, condition)
+        if not actuel:
+            # Sans réponse, on ne sait pas ce qu'on conserverait : écrire
+            # 0 « par défaut » serait exactement la faute d'origine, revenue
+            # par la porte du silence. On refuse, et on le dit.
+            raise RuntimeError(
+                "type d'outil illisible : impossible de conserver l'offset "
+                "en place — la machine est-elle sur READY ?")
+        # Un seul champ : une plume, qui n'a pas d'offset. Zéro est alors la
+        # valeur juste, pas un défaut.
         offset = actuel[1] if len(actuel) > 1 else 0
-    elif not DEPORT_MINI <= int(offset) <= DEPORT_MAXI:
+    # La borne vaut AUSSI pour la valeur relue : une première interrogation
+    # décalée (piège n° 4 du README) peut rendre les deux champs d'un autre
+    # paramètre — [40, 40] du débordement, par exemple — et « conserver »
+    # 40 enverrait n'importe quoi sans un mot.
+    if not DEPORT_MINI <= int(offset) <= DEPORT_MAXI:
         raise ValueError(
             f"offset {offset} hors de [{DEPORT_MINI}, {DEPORT_MAXI}] — "
-            f"gamme confirmée au panneau le 11/08/2026")
+            f"gamme confirmée au panneau le 11/08/2026"
+            + (" ; la relecture a rendu une valeur d'un autre paramètre"
+               if relu else ""))
     _ecrire(fd, f"\x1b.v:TC1002,{OUTIL},{condition},{code},{offset}\x03")
     etats = []
     for _ in range(patience):
@@ -329,7 +345,9 @@ DEPLACEMENT_RELEVE = 11   # TOOL UP MOVE, activé / désactivé
 # dixième ou un centième de ce qu'on croit, sans le moindre avertissement.
 REGLAGES_MACHINE = {
     PAS:                ("STEP PASS", 1, "lissage des courbes, 0 à 20"),
-    FORCE_DEPORT:       ("OFFSET FORCE", 1, "0 à 20"),
+    FORCE_DEPORT:       ("OFFSET FORCE", 1, "1 à 38 d'après le manuel du -60 ; "
+                                          "Studio y a écrit 30, la machine l'a "
+                                          "rendu tel quel"),
     ANGLE_DEPORT:       ("OFFSET ANGLE", 100, "en degrés"),
     VITESSE_RELEVE:     ("TOOL UP SPEED", 10, "cm/s, trajets à vide"),
     PRIORITE_CONDITION: ("CONDITION PRIORITY", 1, "1 = PROGRAM, 0 = MANUEL"),
@@ -425,6 +443,36 @@ def lire_machine(fd, parametre, delai=0.8):
         return [int(c.strip()) for c in champs]
     except ValueError:
         return []
+
+
+def appliquer_outil(fd, code, offset, condition=1):
+    """Écrit le type d'outil et son offset, puis RELIT les deux.
+
+    Rend deux triplets `(nom, demandé, obtenu, conforme)` à la manière
+    d'`appliquer`. Le pupitre écrivait ces deux champs sans les relire :
+    la seule commande à deux valeurs était aussi la seule qu'on croyait
+    sur parole. Pour une plume, la machine ne rend qu'un champ ; l'offset
+    est alors sans objet et compté conforme quel qu'il soit.
+    """
+    regler_outil(fd, code, condition, offset=offset)
+    relu = lire(fd, OUTIL, condition)
+    obtenu = relu[0] if relu else None
+    rendu = [("outil", int(code), obtenu, obtenu == int(code))]
+    if len(relu) > 1:
+        rendu.append(("offset", int(offset), relu[1], relu[1] == int(offset)))
+    return rendu
+
+
+def appliquer_debordement(fd, mm, condition=1):
+    """Écrit le débordement début/fin en mm (200 unités par mm) et le relit.
+
+    Rend un triplet `(nom, demandé, obtenu, conforme)`, en unités machine.
+    """
+    d = int(round(mm * 200))
+    regler(fd, DEBORDEMENT, f"{d},{d}", condition)
+    relu = lire(fd, DEBORDEMENT, condition)
+    obtenu = relu[0] if relu else None
+    return ("débordement", d, obtenu, obtenu == d)
 
 
 def regler_offset(fd, offset, condition=1):

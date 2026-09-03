@@ -223,7 +223,10 @@ def main():
                 print(f"   emprise {boite[2]-boite[0]:.1f} × "
                       f"{boite[3]-boite[1]:.1f} mm, coin à "
                       f"{boite[0]:.1f}, {boite[1]:.1f}")
-                if (boite[2] > limites[0] or boite[3] > limites[1]) \
+                # Les deux côtés : un fichier à coordonnées négatives sort
+                # de la zone utile autant qu'un fichier trop grand.
+                if (boite[2] > limites[0] or boite[3] > limites[1]
+                        or boite[0] < 0 or boite[1] < 0) \
                         and not args.forcer:
                     sys.exit("   IL DÉBORDE — envoi annulé (--forcer pour "
                              "passer outre)")

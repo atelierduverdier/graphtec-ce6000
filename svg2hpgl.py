@@ -400,23 +400,39 @@ def _lire_brut(fd, delai=6.0):
     return b"".join(morceaux)
 
 
-def limites_machine():
-    """Interroge `OH;` -> (largeur_x_mm, largeur_y_mm), ou None."""
-    if not os.path.exists(PERIPH):
+def limites_machine(fd=None, essais=4, repos=1.0):
+    """Interroge `OH;` -> (largeur_x_mm, largeur_y_mm), ou None.
+
+    `fd` réutilise un descripteur déjà ouvert : c'est ainsi que le pupitre
+    vérifie que la machine écoute juste avant d'envoyer, SUR LE MÊME
+    descripteur que l'envoi. Hors de l'état READY elle avale les octets
+    sans rien tracer, et rien ne le distingue d'un envoi réussi.
+
+    Plusieurs tentatives espacées, comme `envoyer_hpgl.zone_utile` : une
+    lecture `TC` qui précède laisse parfois `OH;` muet un moment, et
+    l'entêtement suffit là où le mécanisme n'est pas élucidé.
+    """
+    if fd is None and not os.path.exists(PERIPH):
         return None
-    fd = os.open(PERIPH, os.O_RDWR | os.O_NONBLOCK)
+    propre = fd is None
+    if propre:
+        fd = os.open(PERIPH, os.O_RDWR | os.O_NONBLOCK)
     try:
         _ecrire_brut(fd, ";")
         _lire_brut(fd, delai=0.3)
-        _ecrire_brut(fd, "OH;")
-        reponse = _lire_brut(fd).decode("ascii", "replace").strip()
-    finally:
-        os.close(fd)
-    try:
-        x1, y1, x2, y2 = (float(v) for v in reponse.split(","))
-    except ValueError:
+        for tentative in range(max(1, essais)):
+            _ecrire_brut(fd, "OH;")
+            reponse = _lire_brut(fd).decode("ascii", "replace").strip()
+            try:
+                x1, y1, x2, y2 = (float(v) for v in reponse.split(","))
+                return (x2 - x1) / UNITES_PAR_MM, (y2 - y1) / UNITES_PAR_MM
+            except ValueError:
+                if tentative + 1 < essais:
+                    time.sleep(repos)
         return None
-    return (x2 - x1) / UNITES_PAR_MM, (y2 - y1) / UNITES_PAR_MM
+    finally:
+        if propre:
+            os.close(fd)
 
 
 def envoyer(programme, fd=None):
@@ -539,6 +555,9 @@ def main():
         if not limites:
             sys.exit("--ajuster a besoin de la zone utile : machine allumée et sur READY ?")
         xmin, ymin, xmax, ymax = cadre(polylignes)
+        # Une marge négative ne libère pas de place : elle sort du média.
+        # « Ajuster » ramène alors le dessin sur la feuille.
+        marge_x, marge_y = max(0.0, marge_x), max(0.0, marge_y)
         dispo_x = limites[0] - 2 * marge_x
         dispo_y = limites[1] - 2 * marge_y
         facteur = min(1.0,
@@ -604,7 +623,7 @@ def main():
     if limites:
         lim_x, lim_y = limites
         print(f"zone utile   {lim_x:.1f} x {lim_y:.1f} mm (média actuellement chargé)")
-        if xmax > lim_x or ymax > lim_y:
+        if xmax > lim_x or ymax > lim_y or xmin < 0 or ymin < 0:
             print("\n  LE DESSIN DÉBORDE DE LA ZONE UTILE.", file=sys.stderr)
             if ymax > lim_y and xmax <= lim_y and ymax <= lim_x:
                 print("  Il tiendrait avec --pivoter.", file=sys.stderr)

@@ -203,12 +203,16 @@ def appliquer(nom, condition=1, fd=None):
     try:
         outil = m.get("outil") or m.get("lame")
         if outil in conditions.OUTILS:
-            conditions.regler_outil(fd, conditions.OUTILS[outil],
-                                    condition=condition)
-            relu = conditions.lire(fd, conditions.OUTIL, condition)
-            obtenu = relu[0] if relu else None
-            attendu = conditions.OUTILS[outil]
-            rendu.append(("outil", attendu, obtenu, obtenu == attendu))
+            # L'offset en place est relu et conservé (`regler_outil`), puis
+            # les DEUX champs sont relus : le type seul l'était, et l'offset
+            # restait sur parole.
+            actuel = conditions.lire(fd, conditions.OUTIL, condition)
+            if not actuel:
+                raise RuntimeError("type d'outil illisible — la machine "
+                                   "est-elle sur READY ?")
+            offset = actuel[1] if len(actuel) > 1 else 0
+            rendu += conditions.appliquer_outil(
+                fd, conditions.OUTILS[outil], offset, condition=condition)
         rendu += conditions.appliquer(vitesse=m["vitesse"], force=m["force"],
                                       acceleration=m["acceleration"],
                                       condition=condition, fd=fd)

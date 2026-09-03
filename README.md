@@ -49,9 +49,9 @@ Le dépôt s'organise en trois étages, du quotidien vers l'archéologie :
 |---|---|
 | `pupitre.py` | **l'application** — c'est le seul fichier à lancer |
 | `svg2hpgl.py`, `envoyer_hpgl.py`, `gabarit_traceur.py`, `nuancier_force.py`, `preparer_planche.py` | les mêmes traitements en ligne de commande, pour le lot et les scripts |
-| `conditions.py`, `materiaux.py`, `mosaique.py`, `etat_machine.py`, `theme.py`, `icones.py` | le moteur, importé par les précédents |
+| `conditions.py`, `materiaux.py`, `mosaique.py`, `arms.py`, `contour.py`, `roles.py`, `projet.py`, `silhouette.py`, `impression.py`, `vernier.py`, `etat_machine.py`, `theme.py`, `icones.py` | le moteur, importé par les précédents |
 | `sondes/` | les huit programmes qui ont servi à **comprendre** la machine, pas à s'en servir. On n'y touche que pour reprendre l'enquête |
-| `tests/` | trois suites, dont une qui vérifie que les deux autres savent échouer |
+| `tests/` | quatre suites, dont une qui vérifie que les autres savent échouer |
 
 ## Le pupitre
 
@@ -78,9 +78,30 @@ réglage sur un papier neuf.
 des chemins, vitesse de l'outil relevé, priorité de condition, position de
 lame initiale, déplacement relevé.
 
-Tout ce qui est écrit dans la machine est **relu derrière**, et l'envoi est
+Ce qui est écrit dans la condition à l'envoi — outil et offset,
+débordement, vitesse, accélération — est **relu derrière**, et l'envoi est
 annulé si un réglage n'a pas été retenu : tracer avec des réglages qu'on
-croit posés et qui ne le sont pas gâche le média.
+croit posés et qui ne le sont pas gâche le média. La force, elle, part
+dans le fichier (`FS`) : elle vaut le temps du travail et ne modifie pas la
+condition enregistrée. Avant toute salve `TC`, l'envoi demande `OH;` sur le
+descripteur même qui servira à envoyer, et s'arrête si la machine se tait.
+
+**Depuis le 03/09/2026, un dessin qui déborde s'envoie quand même**, après
+confirmation : ce qui dépasse de la zone utile est coupé **côté PC**,
+exactement sur le bord (un contour fermé coupé devient ouvert), et la
+machine ne reçoit aucune coordonnée hors zone. L'origine accepte des
+valeurs négatives, pour glisser un dessin trop grand et choisir quel bout
+sacrifier. Ce que ferait la machine d'une coordonnée négative n'a pas été
+mesuré, et n'a plus besoin de l'être : elle n'en reçoit pas.
+
+Le pupitre fait aussi, sans que ce README les raconte en détail : le
+**print & cut** (feuille à imprimer avec ses repères ARMS, aperçu avant
+impression, détection au panneau puis découpe sans `IN;`, correction
+mesurée), le **contour de découpe** autour d'un motif (vrai décalage de
+polygone, d'un trait ou en pointillé), les **rôles par couleur** (tracer,
+rainer, découper, perforer, repères écartés), l'ouverture d'**images**
+PNG/JPG détourées en silhouette, et les **projets** `.traceur` qui gardent
+le dessin et tous ses réglages.
 
 ## Vérifier qu'on n'a rien cassé
 
@@ -88,9 +109,10 @@ croit posés et qui ne le sont pas gâche le média.
 python3 tests/lancer.py     # les trois suites
 ```
 
-`tests/test_traceur.py` vérifie dix propriétés sans la machine.
-`tests/verifier_les_tests.py` casse chacune et exige que le test la voie.
-`tests/test_pupitre.py` inspecte l'interface elle-même.
+`tests/test_traceur.py` vérifie les propriétés de géométrie et de HP-GL sans
+la machine, `tests/test_preparer_planche.py` celles de la préparation d'une
+planche. `tests/verifier_les_tests.py` casse chacune et exige que le test la
+voie. `tests/test_pupitre.py` inspecte l'interface elle-même.
 
 Chaque test rejoue une faute RÉELLE de la mise au point, pas une faute
 imaginable : coordonnées décimales, croix de raccord unique, repassage qui
@@ -876,7 +898,8 @@ dangereux :
 Ce que le logiciel natif faisait et qu'Inkscape ne fait pas : les marques de
 repérage ARMS (print & cut), les lignes de dégagement, le pavage des grands
 dessins et la duplication en série. Le pavage et la duplication sont couverts
-ici (mosaïque, copies matricielles) ; l'ARMS ne l'est pas.
+ici (mosaïque, copies matricielles) ; l'ARMS l'est depuis le 13/08/2026, la
+détection se faisant au panneau et le pupitre composant la feuille.
 
 ### Inkcut : essayé, mesuré, désinstallé
 
@@ -929,7 +952,8 @@ les lames : la largeur de la pointe suit le diamètre, son angle suit celui
 de la lame. Ce n'est pas décoratif — le type déclaré doit correspondre à
 l'outil monté, et un « Stylo feutre » oublié a arrondi tous les angles d'une
 découpe le 11/08/2026. La plume n'a pas de pointe triangulaire, parce
-qu'elle n'a pas de déport. L'envoi se refuse tant que le dessin déborde.
+qu'elle n'a pas de déport. Un dessin qui déborde s'envoie après
+confirmation, écrêté côté PC (voir « Le pupitre »).
 
 Vitesse, force et accélération passent par `conditions.py` et le protocole
 `TC` — elles **modifient durablement** la condition enregistrée dans la
@@ -1009,8 +1033,8 @@ ce que l'aperçu montre.
 plutôt qu'importées d'un dépôt à l'autre pour une question d'habillage.
 Sombre par défaut, clair pour les captures, accent `#ff8a00`, l'orange de
 l'atelier. Quand le dessin déborde, les tracés, l'emprise et le message
-passent au rouge **et** le bouton d'envoi se grise : un message d'alerte sous
-un style neutre ne se lit pas comme un refus.
+passent au rouge ; le bouton d'envoi reste actif depuis le 03/09/2026, et
+c'est une confirmation qui dit ce qui sera retiré.
 
 **La mosaïque** est dans `mosaique.py`, et s'appelle depuis la ligne de
 commande :
@@ -1064,7 +1088,7 @@ Studio avait **trois** panneaux là où le pupitre n'en a qu'un.
 | Accélération | **oui** |
 | Force de coupe | **oui** |
 | Motif de ligne de découpe (styles 1-9 + 3 utilisateur) | **autrement** : perforation logicielle en longueurs exactes, `--perforation 8,0.25`. Studio lui-même offrait le choix entre « perforation du cutter » et « du logiciel » |
-| Passages | **non** — présent dans `materiaux.py` (2 pour les plumes) mais pas branché dans la chaîne. C'est la réponse au trait pâle du premier essai |
+| Passages | **oui** — champ « passages », 2 pour les plumes d'après le carnet ; le second passage se fait à l'envers, sans trajet de retour |
 
 #### Panneau « Paramètres outil » — couvert depuis
 
@@ -1077,9 +1101,10 @@ Studio avait **trois** panneaux là où le pupitre n'en a qu'un.
 | **Vitesse outil relevé** | 40 cm/s | **réglable** : `TC1004,7`, stocké × 10 |
 | Déplacer activé/désactivé | — | **réglable** : `TC1004,11`, où 1 vaut « désactivé » |
 
-Tous lisibles depuis `etat_machine.py`. Reste à trouver comment les **écrire** :
-le relevé encadrant sert encore à ça, et il est maintenant beaucoup plus rapide
-puisqu'on peut vérifier d'un coup d'œil que la manipulation a pris.
+Tous lisibles depuis `etat_machine.py`, et tous **écrits** depuis l'onglet
+Machine du pupitre, un par un, avec relecture — seuls ceux qui ont répondu à
+la lecture sont écrits : un champ jamais lu montre un défaut, pas la
+machine.
 
 #### Panneau « Avancé » et média
 
@@ -1100,7 +1125,8 @@ du traceur.
 
 #### Comment le reste a été comblé
 
-Onze paramètres répondent sur la condition 1, **cinq sont nommés**. Les six
+Onze paramètres répondent sur la condition 1, **six sont nommés** (outil et
+offset, vitesse, force, accélération, mode tangentiel, débordement). Les cinq
 autres sont très probablement dans les tableaux ci-dessus. `sondes/chercher_parametre.py`
 les nomme un par un, en trois minutes chacun :
 
@@ -1163,7 +1189,7 @@ remise à plus tard :
 | Styles de perforation | **fait en logiciel** : `--perforation 8,0.25` |
 | Test de découpe / de force | équivalents déjà couverts par le nuancier |
 | Cadre d'échenillage | propre au vinyle, sans objet sur papier |
-| Repères d'alignement (ARMS) | seulement pour découper au contour un motif **imprimé** ; commandes mal documentées hors SDK |
+| Repères d'alignement (ARMS) | **fait** pour la détection au panneau : feuille composée et imprimée par le pupitre, découpe sans `IN;`. Le scan piloté depuis le PC n'a jamais abouti |
 
 Deux relevés utiles au passage : le logiciel a un type d'outil **« Stylo
 feutre »** dont les valeurs d'usine sont vitesse 10 cm/s, **accélération 2**,
@@ -1277,7 +1303,12 @@ sa configuration entière en clair.
 - Une `HP-GL ERREUR 1 INSTRUCTION INCONNUE` naît par intermittence d'une
   salve `TC`. Sans effet sur le tracé, et évitable : les réglages étant
   persistants, `--materiau` ne sert qu'au changement de matériau.
-- L'ARMS reste hors de portée, faute de documentation publique.
+- Le scan ARMS piloté depuis le PC reste hors de portée (neuf variantes,
+  aucune n'a abouti) ; la détection au panneau, elle, marche et sert.
+  **Essai en attente (03/09/2026)** : le type de repère est très
+  probablement dans `TB52`, que la séquence envoyait à 1 sur une machine
+  en `MARK TYPE=2` — voir `notes/protocole_arms.md`. À tenter : feuille de
+  type 2, vitesse de détection LENTE, « Lancer une détection » avec TB52 à 2.
 
 ## Ce qui n'est PAS fait ici
 
@@ -1296,8 +1327,9 @@ sa configuration entière en clair.
   appuyer plus fort n'y change rien. La force n'est vraiment un réglage
   continu qu'avec une lame, où elle fixe la profondeur de coupe — c'est donc
   sur du vinyle, à la lame, que le nuancier prend son sens.
-- **L'ARMS** (détection des marques de repérage, print & cut) : commandes mal
-  documentées hors SDK Graphtec.
+- **Le scan ARMS depuis le PC** : commandes mal documentées hors SDK
+  Graphtec, neuf variantes essayées sans succès. Le print & cut se fait
+  avec la détection au panneau, et c'est couvert.
 
 ## Licence
 

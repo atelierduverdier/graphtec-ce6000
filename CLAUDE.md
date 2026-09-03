@@ -80,8 +80,8 @@ Tout nouveau test doit y entrer.
 python3 tests/lancer.py
 ```
 
-Trois suites, **sans la machine** : les propriétés, leur mise à l'épreuve,
-l'interface (hors écran via `QT_QPA_PLATFORM=offscreen`). Le verdict est le code
+Quatre suites, **sans la machine** : les propriétés, celles de la préparation de
+planche, leur mise à l'épreuve, l'interface (hors écran via `QT_QPA_PLATFORM=offscreen`). Le verdict est le code
 de sortie.
 
 `tests/test_pupitre.py` existe parce qu'une faute n'avait été vue que par une

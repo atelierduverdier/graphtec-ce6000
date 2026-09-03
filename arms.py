@@ -496,18 +496,20 @@ PREAMBULE = "\x1b.v:\x1b.C10:"
 ETAT_RICHE = "\x1b.v:\x1b.C11:"      # 0 repos, 1 CHERCHE, 6 et 10 terminaux
 ETAT_SIMPLE = "\x1b.v:\x1b.C1:"      # 8 occupée, 0 libre — trop pauvre ici
 
-# `TB55` n'est PAS le numéro du type affiché : c'est un CODE. Le binaire
-# de Cutting Master 3 porte une méthode `RegMarkType_Studio_to_PCode`,
-# une table de conversion entre le type montré à l'utilisateur et la
-# valeur envoyée — relevée le 14/08/2026, voir notes/cutting_master_3.md.
+# `TB55` n'est PAS le numéro du type affiché. C'est une constante à 1 dans
+# QUATRE logiciels : Graphtec Studio, Cutting Master 3, VinylMaster (Vinyl
+# Express Q160, un Graphtec rebadgé) et le pilote Silhouette — Silhouette
+# est fabriqué par Graphtec et parle la même famille TB. L'essai de
+# `TB55,2` du 13/08/2026 n'avait donc aucune raison d'aboutir.
 #
-# Ça explique que Studio dessine des repères de TYPE 2 dans son propre
-# PDF tout en envoyant `TB55,1`, ce qu'on prenait pour une incohérence.
-# La correspondance exacte reste à établir ; l'essai de `TB55,2` du
-# 13/08/2026 n'avait donc aucune raison d'aboutir, et n'a rien changé.
-TB55_DOUTEUX = ("TB55 vaut 1 chez Studio alors que son gabarit est de "
-                "type 2, et c'est une CONSTANTE dans Cutting Master 3 : "
-                "ce champ ne porte pas le type de repère.")
+# Le type est très probablement dans `TB52` : documenté « regmark type »
+# côté Silhouette (0 = original, 2 = Cameo), envoyé `TB52,2` par CM3 et par
+# VinylMaster pour un repère « AutoMark 20x1 », et `TB52,1` par Studio sur
+# une machine réglée MARK TYPE=2 — le désaccord qui fait balayer après une
+# forme absente. Relevé le 03/09/2026, voir notes/protocole_arms.md.
+TB55_DOUTEUX = ("TB55 vaut 1 partout : Studio, Cutting Master 3, "
+                "VinylMaster, Silhouette. Ce champ ne porte pas le type "
+                "de repère ; c'est TB52 qui le porte, très probablement.")
 
 # `TB57` est le seul paramètre dont un binaire officiel dise qu'il porte
 # un mode — `AccumPCode_TB57_MODE` dans Cutting Master 3 — et il n'y
@@ -621,7 +623,7 @@ class Ecoute:
 
 
 def sequence_scan(ecart_x, ecart_y, branche=BRANCHE, epaisseur=1.0,
-                  type_repere=1, tb57=(1, 1), tb50=None, queue=False):
+                  type_repere=2, tb57=(1, 1), tb50=None, queue=False):
     """Les commandes `TB` d'une détection, dans l'ordre de la capture.
 
     Les valeurs qui portent une cote sont CALCULÉES à partir des
@@ -639,35 +641,43 @@ def sequence_scan(ecart_x, ecart_y, branche=BRANCHE, epaisseur=1.0,
     ses valeurs changent selon ce qu'on demande. Voir
     `notes/cutting_master_3.md`.
 
-    `type_repere` part dans `TB55`. On sait maintenant que c'est
-    probablement inutile de le faire varier — `TB55,1` est une CONSTANTE
-    dans CM3 comme dans Studio, quel que soit le type de repère du
-    travail. Le réglage reste offert parce qu'un essai coûte moins qu'une
-    certitude empruntée.
+    `type_repere` part dans **`TB52`** depuis le 03/09/2026, et plus dans
+    `TB55`. `TB55,1` est une CONSTANTE dans Studio, CM3, VinylMaster et le
+    pilote Silhouette ; `TB52` est documenté « type de repère » chez
+    Silhouette, et vaut 2 chez CM3 et VinylMaster pour un repère de type
+    2 — là où la capture de Studio envoyait `TB52,1` à une machine réglée
+    MARK TYPE=2. Le défaut est 2, celui de la machine de l'atelier.
+
+    Hypothèses non éprouvées, par recoupement avec les paramètres de
+    travail de CM3 (`registration_mark_arrays 1,1`,
+    `registration_mark_array_block_spacing 0,0`) : `TB57` = nombre de
+    blocs de repères en X et Y (mode segment), `TB54` = espacement entre
+    blocs, `TB59` = correction des distances entre repères. Voir
+    notes/protocole_arms.md.
     """
     u = UNITES_PAR_MM
     tete = [f"TB50,{tb50}", "TB50,0"] if tb50 is not None else []
     fin = ["TB123", "TB23"] if queue else []
     return (["TB99"] + tete + [
-        f"TB57,{tb57[0]},{tb57[1]}", "TB59,0,0", "TB52,1",
+        f"TB57,{tb57[0]},{tb57[1]}", "TB59,0,0", f"TB52,{type_repere}",
         # Bridé à ce que la machine sait déclarer. Des branches plus
         # longues se justifient SUR LE PAPIER — elle en trouve alors plus
         # que prévu là où elle regarde — mais lui annoncer 30 mm quand sa
         # plage s'arrête à 20 revient à lui demander l'impossible.
         f"TB51,{round(min(branche, BRANCHE_MAX_DECLAREE) * u)}",
         f"TB53,{round(epaisseur * u)}",
-        f"TB55,{type_repere}",
+        "TB55,1",
         "TB54,0,0",
         f"TB124,{round(ecart_x * u)},{round(ecart_y * u)}",
     ] + fin + ["TB99"])
 
 
 def scanner(ecart_x, ecart_y, branche=BRANCHE, epaisseur=1.0,
-            type_repere=1, periph=None, patience=90.0, journal=None,
+            type_repere=2, periph=None, patience=90.0, journal=None,
             tb57=(1, 1), depart=None, tb50=None, queue=False,
             depart_avant_declenchement=False):
-    # `type_repere` part dans `TB55`. Sa numérotation n'est PAS établie :
-    # voir TB55_DOUTEUX. C'est pour ça qu'il est réglable et non deviné.
+    # `type_repere` part dans `TB52` (voir sequence_scan). Réglable et non
+    # deviné : l'essai `TB52,2` sur une feuille de type 2 reste à faire.
     """Lance une détection depuis le PC. NON ÉPROUVÉ — voir l'en-tête.
 
     `depart_avant_declenchement` place le déplacement ENTRE les paramètres

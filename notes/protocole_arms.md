@@ -642,3 +642,66 @@ Il est désormais lu, affiché, et signalé tant qu'il n'est pas sur LENTE.
 
     PAUSE/MENU > 2 (ARMS) > POSITION jusqu'à PARAM ARMS (4/4)
               > 1 (VITESSE DETECTION) > 1 (LENTE) > ENTER
+
+
+## TB52 porte le type — les sources extérieures, 03/09/2026
+
+Jusque-là on ne connaissait la famille `TB` que par nos captures et par
+les chaînes des binaires Graphtec. Deux sources publiques la documentent
+en partie, parce que **les traceurs Silhouette sont fabriqués par
+Graphtec** et parlent le même protocole :
+
+- le projet inkscape-silhouette, `Commands.md` et `silhouette/Graphtec.py`
+  (relevé par rétro-ingénierie sur Cameo/Portrait) ;
+- une chaîne de configuration VinylMaster pour un **Vinyl Express Q160**,
+  un Graphtec rebadgé, postée sur Signs101 :
+
+      TC1007,4,20, TB99, TB57,1,1, TB59,25,25, TB50,0, TB51,199, TB52,2,
+      TB53,9, TB54,0,0, TB55,1, TB24,(FREELENGTH),(FIXEDWIDTH), TB99
+      (« Graphtec AutoMark 20x1 »)
+
+| commande | sens établi (Silhouette) | Studio (capture) | CM3 | VinylMaster |
+|---|---|---|---|---|
+| `TB99` | entrée/sortie du mode repères | oui | oui | oui |
+| `TB50` | orientation portrait/paysage — pas une calibration | absent | `TB50,…` puis `TB50,0` | `TB50,0` |
+| `TB51` | longueur d'une branche | calculée | calculée | 199 |
+| **`TB52`** | **type de repère** (0 original/SD, 2 Cameo) | **1** | **2** | **2** |
+| `TB53` | épaisseur du trait | calculée | calculée | 9 |
+| `TB55` | « lié aux repères », toujours 1 | 1 | 1 | 1 |
+| `TB123` / `TB23` | recherche automatique (h, l, haut, gauche) / manuelle (h, l) | — | queue | — |
+| `TB124` | recherche 4 points (Cameo 5) | `écart, écart` | — | — |
+| `TB24` | — | — | — | (FREELENGTH),(FIXEDWIDTH) |
+| `TB57` | non documenté | `1,1` | construit, mode | `1,1` |
+| `TB54` | non documenté | `0,0` | `0,0` | `0,0` |
+| `TB59` | non documenté | `0,0` | — | `25,25` |
+
+**Ce que ça change.** `TB55` vaut 1 dans quatre logiciels : ce n'est pas
+le type, et l'essai `TB55,2` n'avait rien à donner. Le type est très
+probablement `TB52`, et **notre séquence envoyait `TB52,1` recopié de
+Studio à une machine réglée `MARK TYPE=2`** — le désaccord même qui fait
+balayer la machine après une forme absente du papier. L'essai qui manque :
+une détection avec `TB52,2` sur une feuille de type 2, capteur en vitesse
+LENTE. Le pupitre l'offre depuis ce jour (« Essais de protocole », champ
+TB52), `TB55` restant à 1.
+
+**Hypothèses pour le reste**, par recoupement avec les paramètres de
+travail que CM3 écrit (`registration_mark_arrays 1,1`,
+`registration_mark_array_block_spacing 0,0`,
+`registration_mark_distance_adjustment`) et avec le manuel (mode SEGMENT,
+p. 5-7 ; correction des distances, p. 5-16) :
+
+- `TB57,a,b` = nombre de blocs de repères en X et Y (mode segment) — d'où
+  `1,1` partout pour quatre repères, et le nom `AccumPCode_TB57_MODE` ;
+- `TB54,x,y` = espacement entre blocs ;
+- `TB59,x,y` = correction des distances entre repères (VinylMaster y met
+  `25,25` dans ses unités).
+
+Aucune des trois n'est mesurée. Elles disent seulement que faire varier
+`TB57` et `TB55` n'a probablement rien à rendre, et que `TB52` est la
+seule commande de la séquence qui ait une raison d'expliquer l'échec.
+
+Sources : https://github.com/fablabnbg/inkscape-silhouette/blob/main/Commands.md ;
+https://github.com/fablabnbg/inkscape-silhouette/blob/main/silhouette/Graphtec.py ;
+https://www.signs101.com/threads/graphtec-vinyl-express-plotters-on-vinylmaster.157353/ ;
+https://github.com/fablabnbg/inkscape-silhouette/issues/72 (guide de
+développement Silhouette, communautaire).

@@ -40,6 +40,10 @@ TB124 / TB99`.
 | `&100,100,100` puis `&1,1,1` | facteurs d'échelle, remis à l'unité |
 | `!10,0` | vitesse GP-GL |
 
+> Suite du 03/09/2026 : le type est très probablement dans **`TB52`**,
+> pas dans `TB55`. Voir « TB52, et les sources extérieures » dans
+> [protocole_arms.md]. Ce qui suit reste vrai de `TB55`.
+
 ## `TB55` n'est PAS le numéro du type — c'est un code
 
 Le binaire porte une méthode nommée :

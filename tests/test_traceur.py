@@ -1063,12 +1063,13 @@ def test_sequence_de_scan_est_calculee():
 
 
 def test_annonce_poussee_nest_jamais_avalee():
-    """Une trame terminée par CR est une ANNONCE, et doit être gardée.
+    """Une trame terminée par CR qu'on n'a pas demandée doit être gardée.
 
-    C'est la découverte du 13/08/2026 : le résultat d'un scan n'est pas
-    une réponse à lire, c'est une annonce que la machine pousse. La
-    première version de l'écouteur purgeait le tampon avant chaque
-    question et la jetait à tous les coups.
+    La première version de l'écouteur purgeait le tampon avant chaque
+    question et jetait ces trames à tous les coups : treize captures pour
+    en voir une. On a cru le 13/08/2026 que `1,254` était le résultat du
+    scan ; c'est une réponse HP-GL (voir le test des trames HP-GL plus
+    bas). La règle, elle, tient toujours : ne rien jeter en silence.
     """
     ecoute = arms.Ecoute.__new__(arms.Ecoute)
     ecoute.fd, ecoute.reste = None, b"1,254\r"
@@ -1124,6 +1125,152 @@ def test_gabarit_officiel_garde_ses_cotes_relevees():
     echelle = " ".join(arms.marche_a_suivre(2)).lower()
     assert "échelle 1" in echelle and "ajuster" in echelle, (
         "la marche à suivre ne rappelle plus le piège de la mise à l'échelle")
+
+
+# ======================================================================
+# CE QUE LE FIRMWARE ET LA MACHINE ONT DIT LE 02/12/2026
+# ======================================================================
+
+JOURNAL_DU_02_12 = (
+    "-0:00:42 E04024 ARMS ERREUR SCAN REPER! NIVEAU DE DETECTION "
+    "INSUFFISANT \r\n"
+    "-0:50:14 E03001 HP-GL ERREUR 1 INSTRUCTION INCONNUE \r\n"
+    "-2:51:14 E04017 ARMS ERREUR SCAN REPER! DESTINATION DEPLAC. EST "
+    "HORS SURFACE \r\n")
+
+
+class _EcouteDeTheatre:
+    """Tient lieu d'écoute : note les questions, rend ce qu'on lui a dit."""
+
+    def __init__(self, reponse_oz=""):
+        self.fd, self.questions, self.reponse_oz = None, [], reponse_oz
+
+    def demander_cr(self, question, depart=0.0, delai=2.0):
+        self.questions.append(question)
+        return self.reponse_oz
+
+
+def test_une_detection_reussie_est_reconnue():
+    """`ESC.C11:` = 2 veut dire REPÈRES TROUVÉS, et c'est un état final.
+
+    Jusqu'au 02/12/2026 la boucle d'attente ne connaissait que 6 et 10 :
+    une détection réussie aurait attendu quatre-vingt-dix secondes puis
+    conclu qu'il ne s'était rien passé. Le 2 a été lu dans le firmware,
+    là où le moteur de balayage rend 0.
+    """
+    assert "2" in arms.TERMINAUX, (
+        "l'état 2 n'arrête pas l'attente : une réussite passerait pour "
+        "un délai dépassé")
+    assert arms.issue("2") == "trouve" and arms.issue("10") == "echec", (
+        "les états 2 et 10 ne sont pas lus comme réussite et échec")
+    assert arms.issue("1") is None, "chercher n'est pas une issue"
+
+    ecoute = _EcouteDeTheatre("1200,-340,7840,5160")
+    bilan = arms.conclure(arms.Bilan(), "2", ecoute)
+    assert bilan.issue == "trouve"
+    assert ecoute.questions == [arms.QUESTION_POSITIONS], (
+        "après une réussite, OZ doit être demandée, une fois")
+    assert bilan.positions == [1200, -340, 7840, 5160], (
+        f"réponse à OZ mal lue : {bilan.positions}")
+    assert arms.positions("pas des nombres") == [], (
+        "une réponse qui n'est pas une liste de nombres doit rendre []")
+
+
+def test_la_cause_dun_echec_vient_du_journal():
+    """Après un 10, le journal de la machine dit POURQUOI.
+
+    Relevé le 02/12/2026 : `E04024 … NIVEAU DE DETECTION INSUFFISANT` sur
+    des repères au marqueur. L'entrée lue doit être la dernière erreur
+    ARMS, pas la première ligne venue, et une entrée ancienne ne doit pas
+    passer pour l'échec du scan qu'on vient de lancer.
+    """
+    cause = arms.cause_echec(JOURNAL_DU_02_12)
+    assert cause and cause["code"] == "E04024", f"cause lue : {cause}"
+    assert cause["age"] == 42 and cause["recente"], (
+        "une entrée de 42 secondes est celle de ce scan")
+    assert "contraste" in cause["explication"], (
+        "E04024 doit être expliqué en clair")
+
+    sans_la_premiere = JOURNAL_DU_02_12.split("\r\n", 1)[1]
+    ancienne = arms.cause_echec(sans_la_premiere)
+    assert ancienne["code"] == "E04017", (
+        "une erreur HP-GL a été prise pour une erreur de repérage")
+    assert not ancienne["recente"], (
+        "une entrée de près de trois heures a passé pour celle de ce scan")
+
+    assert arms.cause_echec("-0:00:05 E03001 HP-GL ERREUR 1 \r\n") is None
+
+    bilan = arms.conclure(arms.Bilan(), "10", _EcouteDeTheatre(),
+                          lire_journal=lambda fd=None: JOURNAL_DU_02_12)
+    assert bilan.issue == "echec" and bilan.cause["code"] == "E04024"
+    resume, texte = arms.compte_rendu(bilan)
+    assert "E04024" in resume and "contraste" in texte, (
+        "le compte rendu d'un échec ne dit pas sa cause")
+
+
+def test_un_journal_muet_nest_pas_un_journal_sans_erreur():
+    """Si la machine ne rend rien, on le dit — on ne conclut pas à zéro.
+
+    C'est la faute des cinq détecteurs du 11/08/2026, l'un d'eux comptait
+    un journal vide comme « aucune erreur ». Après un échec la machine
+    peut attendre une touche au panneau et rester muette.
+    """
+    bilan = arms.conclure(arms.Bilan(), "10", _EcouteDeTheatre(),
+                          lire_journal=lambda fd=None: "")
+    assert bilan.cause is None
+    assert any("muet" in ligne for ligne in bilan.journal), (
+        "un journal resté sans réponse est passé pour un journal sans "
+        "erreur")
+
+
+def test_une_reponse_hpgl_nest_pas_le_resultat_du_scan():
+    """`1,254` et `1,1,0,1,1,1,0,1` sont les réponses à `OT;` et `OO;`.
+
+    Vérifié sur la machine le 02/12/2026, au repos, sans détection. Le
+    pupitre les a présentées quatre mois comme « la seule forme connue »
+    du résultat d'un scan.
+    """
+    assert "OT;" in arms.nature_de_trame("1,254")
+    assert "OO;" in arms.nature_de_trame("1,1,0,1,1,1,0,1\r")
+
+    bilan = arms.Bilan()
+    bilan.issue, bilan.etat = "echec", "10"
+    bilan.trames = [(5.4, "1,254")]
+    resume, texte = arms.compte_rendu(bilan)
+    assert "OT;" in texte, "la trame n'est pas nommée pour ce qu'elle est"
+    assert "annonce" not in resume and "Seule forme connue" not in texte, (
+        "le compte rendu présente encore une réponse HP-GL comme le "
+        "résultat du scan")
+
+
+def test_la_reponse_a_OZ_nest_pas_un_reste_du_tampon():
+    """`OZ` finit par un CR : un reste à CR ne doit pas passer pour elle.
+
+    Un `1,254` qui dort dans le tampon serait sinon lu comme les positions
+    des repères. Ce qui traîne est récolté AVANT de poser la question.
+    """
+    class Ecoute(arms.Ecoute):
+        def _avaler(self, delai=0.05):
+            if ecrit and self.a_venir:
+                self.reste += self.a_venir
+                self.a_venir = b""
+                return True
+            return False
+
+    ecrit = []
+    vrai = arms.conditions._ecrire
+    arms.conditions._ecrire = lambda fd, texte, delai=15.0: ecrit.append(texte)
+    try:
+        ecoute = Ecoute(None, [])
+        ecoute.reste, ecoute.a_venir = b"1,254\r", b"10,20,30,40\r"
+        reponse = ecoute.demander_cr(arms.QUESTION_POSITIONS, delai=0.5)
+    finally:
+        arms.conditions._ecrire = vrai
+    assert reponse == "10,20,30,40", (
+        f"OZ a rendu « {reponse} » : un reste du tampon a été pris pour "
+        f"la réponse")
+    assert [t for _, t in ecoute.annonces] == ["1,254"], (
+        "le reste du tampon a été jeté au lieu d'être gardé")
 
 
 # ======================================================================

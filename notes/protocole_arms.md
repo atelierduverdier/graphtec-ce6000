@@ -186,6 +186,14 @@ porte les coordonnées trouvées — la moitié du protocole qui manque encore.
 
 ## Le résultat est POUSSÉ, pas lu — 13/08/2026
 
+> **FAUX, corrigé le 02/12/2026.** `1,254` est la réponse HP-GL à `OT;` et
+> `1,1,0,1,1,1,0,1` celle à `OO;` : la machine les rend à l'identique au
+> repos, sans aucune détection. Elles ne portent aucun résultat. Le
+> résultat se LIT — voir « Relu sur le firmware » en fin de fichier. La
+> section est gardée telle qu'elle a été écrite, parce que le piège de la
+> purge qu'elle raconte reste vrai. Ce qui reste inexpliqué : pourquoi
+> `1,254` est arrivée pendant un scan sans qu'on ait envoyé `OT;`.
+
 Ce qui manquait n'était pas une commande de lecture : **il n'y en a pas.**
 La machine annonce l'issue du scan d'elle-même, sur l'endpoint d'entrée,
 quelques dizaines de millisecondes avant de passer à l'état terminal.
@@ -705,3 +713,102 @@ https://github.com/fablabnbg/inkscape-silhouette/blob/main/silhouette/Graphtec.p
 https://www.signs101.com/threads/graphtec-vinyl-express-plotters-on-vinylmaster.157353/ ;
 https://github.com/fablabnbg/inkscape-silhouette/issues/72 (guide de
 développement Silhouette, communautaire).
+
+## Relu sur le firmware — 02/12/2026
+
+Firmware V2.70 désassemblé ce jour-là (voir [firmware_ce6000.md]), puis
+quelques questions posées à la machine, toutes sans mouvement.
+
+### Deux trames qui n'étaient pas des résultats
+
+    OO;   -> 1,1,0,1,1,1,0,1<CR>
+    OT;   -> 1,254<CR>
+
+Posées au repos, sans détection. Ce sont des réponses HP-GL de l'émulation
+HP 7586, terminées par un CR comme toutes les réponses HP-GL — c'est ce
+qui les distinguait des réponses du protocole Graphtec, finies par ETX.
+
+### Les états de `ESC.C11:`, lus dans le code
+
+| valeur | sens | d'où on le tient |
+|---|---|---|
+| 0 | au repos (`ESC.C10:` l'y remet) | code, et vu |
+| 1 | elle cherche | code, et vu |
+| **2** | **repères trouvés** | code seulement — jamais vu, aucune détection du PC n'a abouti |
+| 6 | message au panneau, attente d'une touche | code, et vu |
+| 10 | échec | code, et vu |
+
+Le 2 est posé quand le moteur de balayage rend 0 et que l'état valait 1.
+`arms.py` ne connaissait que 6 et 10 : une réussite aurait attendu jusqu'au
+bout du délai. Corrigé le même jour.
+
+Une réserve : le 02/12, `ESC.C11:` est passé de 0 à 10 entre deux lectures
+sans qu'aucune recherche ait été lancée (un tracé HP-GL et un rechargement
+du média les séparaient). 10 ne veut donc pas toujours dire « la recherche
+qu'on vient de lancer a échoué » — d'où la condition « elle a cherché »
+dans la boucle d'attente.
+
+### Le panneau et le PC lancent le même balayage
+
+Un seul moteur de balayage du capteur (0xc045c14), appelé par les écrans
+du panneau et par les deux gestionnaires de commandes `TB`, après le même
+préambule. Le panneau fixe en plus le mode à 3 et remet à zéro le drapeau
+que pose `ESC.C12:`.
+
+Conséquence, **non essayée** : les échecs d'août depuis le PC (`C11` à 1
+pendant 5 à 8 s, puis 10) sont très probablement le capteur qui ne voyait
+rien, et non une séquence fausse. « Aucun réglage ne peut faire aboutir ce
+qui ne menait pas au succès », écrit plus haut, est à revoir : sur repères
+au toner, tête sur le premier repère, la séquence a une vraie chance.
+
+L'hypothèse de `firmware_ce6000.md` — le panneau recalculerait le seuil,
+pas le PC — n'a pas été retrouvée dans le code.
+
+### Pourquoi un échec : le journal le dit
+
+`ESC.C11:` ne rend que 10. Le journal de la machine (`TC2010,9`,
+`etat_machine.py --journal`) nomme la cause :
+
+| code | texte de la machine | sens |
+|---|---|---|
+| E04024 | NIVEAU DE DETECTION INSUFFISANT | pas assez de contraste |
+| E04010 | HORS SURFACE DECOUPE LORS DETECTION +X | la tête sort de la zone en cherchant |
+| E04017 | DESTINATION DEPLAC. EST HORS SURFACE | repère suivant attendu hors zone |
+
+Relevés le 02/12 : E04024 après une détection au panneau sur des repères
+tracés au stylo et noircis au marqueur — capteur recalibré et vitesse
+LENTE n'y ont rien changé. `arms.scanner` lit désormais cette cause après
+un échec, sur le même descripteur.
+
+### `OZ` : très probablement les positions des repères
+
+Trouvée dans la table des commandes du firmware. Elle écrit vers le PC 4,
+6 ou 8 nombres du tableau que chaque recherche remet à zéro puis remplit.
+
+    ESC.v:OZ<ETX>   -> 0,0,0,0<CR>      au repos, 02/12/2026
+
+Elle répond sans rien faire bouger. **Jamais lue après une réussite** :
+c'est l'essai qui manque, et il lui faut une feuille au toner.
+`arms.scanner` la demande après un état 2 et rend la réponse brute.
+
+### Ce que les commandes `TB` acceptent, d'après le code
+
+| commande | ce que le code en fait |
+|---|---|
+| `TB52,n` | type de repère, borné à 1..2 |
+| `TB51,n` | longueur de branche, bornée à 4..20 mm |
+| `TB53`, `TB58` | lues puis ignorées |
+| `TB55` | booléen |
+| `TB57,a,b` | nombres de blocs, 1,1 par défaut |
+| `TB54`, `TB59` | deux distances chacune |
+| `TB99` / `TB0` | ouvre et mémorise / ferme |
+| `TB2–4`, `12–14`, `22–25`, `122–125`, `222–225` | lancent une recherche ; le dernier chiffre est le mode |
+
+`TB53` ignorée : l'épaisseur du trait qu'on annonce ne sert à rien.
+`TB70`, `TB71`, `TB72` n'existent pas dans ce firmware.
+
+### L'essai qui reste
+
+Une feuille au toner (`gabarits/croix_mesure.pdf`, échelle 1), tête sur le
+premier repère : détection au panneau puis `ESC.C11:` et `OZ` ; ensuite la
+même, lancée du PC.

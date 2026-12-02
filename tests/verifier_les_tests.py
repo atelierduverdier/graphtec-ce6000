@@ -1343,6 +1343,90 @@ CAS += [
 ]
 
 
+# ----------------------------------------------------------------------
+# Le repérage relu sur le firmware, 02/12/2026
+# ----------------------------------------------------------------------
+
+_vrais_arms = {"TERMINAUX": arms.TERMINAUX,
+               "cause_echec": arms.cause_echec,
+               "conclure": arms.conclure,
+               "REPONSES_HPGL": dict(arms.REPONSES_HPGL),
+               "demander_cr": arms.Ecoute.demander_cr}
+
+
+def etat_2_ignore():
+    """La faute d'origine : l'attente ne s'arrête que sur 6 et 10."""
+    arms.TERMINAUX = ("6", "10")
+
+
+def premiere_ligne_du_journal_prise_pour_la_cause():
+    """La faute : lire la première entrée, sans regarder son âge."""
+    def naive(texte_journal, recente=arms.ENTREE_RECENTE):
+        for ligne in texte_journal.splitlines():
+            champs = ligne.split(None, 2)
+            if len(champs) >= 2:
+                return {"code": champs[1], "message": champs[-1], "age": 0,
+                        "recente": True,
+                        "explication": arms.CAUSES.get(champs[1], "?")}
+        return None
+    arms.cause_echec = naive
+
+
+def journal_muet_compte_pour_zero():
+    """La faute du 11/08/2026 : un journal vide vaut « aucune erreur »."""
+    def sans_distinction(bilan, valeur, ecoute, depart=0.0,
+                         lire_journal=None):
+        bilan.etat, bilan.issue = valeur, arms.issue(valeur)
+        bilan.cause = arms.cause_echec(lire_journal(fd=ecoute.fd))
+        return bilan
+    arms.conclure = sans_distinction
+
+
+def trames_hpgl_anonymes():
+    """La faute : ne plus savoir ce que sont `1,254` et sa sœur."""
+    arms.REPONSES_HPGL.clear()
+
+
+def OZ_lue_sans_vider_le_tampon():
+    """La faute : prendre la première trame à CR venue pour la réponse."""
+    def sans_recolte(self, question, depart=0.0, delai=2.0):
+        arms.conditions._ecrire(self.fd, question)
+        self._avaler()
+        i = self.reste.find(b"\r")
+        trame, self.reste = self.reste[:i], self.reste[i + 1:]
+        return trame.decode("ascii", "replace").strip()
+    arms.Ecoute.demander_cr = sans_recolte
+
+
+CAS += [
+    ("état 2 (repères trouvés) absent des états finaux",
+     "test_une_detection_reussie_est_reconnue",
+     etat_2_ignore,
+     lambda: setattr(arms, "TERMINAUX", _vrais_arms["TERMINAUX"])),
+
+    ("première ligne du journal prise pour la cause de l'échec",
+     "test_la_cause_dun_echec_vient_du_journal",
+     premiere_ligne_du_journal_prise_pour_la_cause,
+     lambda: setattr(arms, "cause_echec", _vrais_arms["cause_echec"])),
+
+    ("journal muet compté comme journal sans erreur",
+     "test_un_journal_muet_nest_pas_un_journal_sans_erreur",
+     journal_muet_compte_pour_zero,
+     lambda: setattr(arms, "conclure", _vrais_arms["conclure"])),
+
+    ("réponses HP-GL redevenues des trames anonymes",
+     "test_une_reponse_hpgl_nest_pas_le_resultat_du_scan",
+     trames_hpgl_anonymes,
+     lambda: arms.REPONSES_HPGL.update(_vrais_arms["REPONSES_HPGL"])),
+
+    ("OZ lue sans vider le tampon d'abord",
+     "test_la_reponse_a_OZ_nest_pas_un_reste_du_tampon",
+     OZ_lue_sans_vider_le_tampon,
+     lambda: setattr(arms.Ecoute, "demander_cr",
+                     _vrais_arms["demander_cr"])),
+]
+
+
 def main():
     print("Chaque ligne : on casse la propriété, le test doit s'en "
           "apercevoir.\n")

@@ -2389,12 +2389,16 @@ class Pupitre(QWidget):
             f"Ce chemin N'A JAMAIS ABOUTI : la machine cherche, mais aucune "
             f"détection pilotée par le PC n'a été menée à son terme. Celles "
             f"qui ont réussi sont passées par le panneau.\n\n"
+            f"Le firmware montre pourtant que le panneau et le PC lancent "
+            f"le MÊME balayage : il lui faut donc les mêmes conditions — "
+            f"repères au toner, galets rapprochés, capteur calibré sur "
+            f"cette matière, tête posée sur le premier repère.\n\n"
             f"Continuer ?",
             QMessageBox.Ok | QMessageBox.Cancel)
         if rep != QMessageBox.Ok:
             return
         try:
-            annonces, journal = arms.scanner(
+            bilan = arms.scanner(
                 av, ch, branche=self.spn_branche_arms.value(),
                 epaisseur=self.spn_trait_arms.value(),
                 type_repere=self.spn_tb52.value(),
@@ -2404,19 +2408,10 @@ class Pupitre(QWidget):
         except Exception as e:
             QMessageBox.warning(self, "Traceur", str(e))
             return
-        texte = "\n".join(journal) or "(la machine n'a rien dit)"
-        if annonces:
-            texte += "\n\nAnnonces recueillies :\n"
-            texte += "\n".join(f"  {t:5.1f} s   « {a} »" for t, a in annonces)
-            texte += ("\n\nSeule forme connue à ce jour : « 1,254 », "
-                      "laissée par un scan qui a ÉCHOUÉ. Celle d'une "
-                      "réussite n'a jamais été observée — si celle-ci "
-                      "diffère, elle vaut d'être notée.")
-        else:
-            texte += "\n\nAucune annonce poussée."
-        self.lbl_arms.setText(
-            f"scan : {len(annonces)} annonce(s)" if annonces
-            else "scan : aucune annonce")
+        # Le texte vient d'`arms.compte_rendu`, éprouvé sans fenêtre : il
+        # dit l'issue lue dans la machine, et pourquoi quand c'est un échec.
+        resume, texte = arms.compte_rendu(bilan)
+        self.lbl_arms.setText(resume)
         QMessageBox.information(self, "Détection ARMS", texte)
 
     def _lire_condition(self, silencieux=False):

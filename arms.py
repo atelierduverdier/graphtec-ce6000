@@ -493,8 +493,177 @@ def tient_dans_la_zone(ecart, zone, premier=None, branche=BRANCHE):
 # Ce n'est donc pas un chemin éprouvé, et il est nommé comme tel.
 
 PREAMBULE = "\x1b.v:\x1b.C10:"
-ETAT_RICHE = "\x1b.v:\x1b.C11:"      # 0 repos, 1 CHERCHE, 6 et 10 terminaux
+ETAT_RICHE = "\x1b.v:\x1b.C11:"      # voir ETATS, juste dessous
 ETAT_SIMPLE = "\x1b.v:\x1b.C1:"      # 8 occupée, 0 libre — trop pauvre ici
+
+# Ce que rend `ESC.C11:`, LU DANS LE FIRMWARE V2.70 le 02/12/2026 (octet
+# 0xc491c94 ; voir notes/firmware_ce6000.md). Le 2 manquait ici depuis le
+# début : la boucle d'attente ne connaissait que 6 et 10, si bien qu'une
+# détection RÉUSSIE aurait attendu jusqu'au bout de la patience sans rien
+# dire. Le 2 n'a encore jamais été vu sur la machine — aucune détection
+# pilotée par le PC n'a abouti — mais le code qui le pose est sans
+# ambiguïté : le moteur de balayage rend 0, l'état passe de 1 à 2.
+ETATS = {
+    "0": "au repos",
+    "1": "elle cherche",
+    "2": "repères TROUVÉS",
+    "6": "message au panneau, elle attend une touche",
+    "10": "échec",
+}
+TERMINAUX = ("2", "6", "10")
+
+
+def issue(valeur):
+    """« trouve », « echec », « panneau », ou None tant que rien n'est joué."""
+    return {"2": "trouve", "10": "echec", "6": "panneau"}.get(valeur)
+
+
+# Deux trames terminées par CR ont passé, d'août à décembre 2026, pour le
+# RÉSULTAT d'un scan. Ce sont des réponses HP-GL (émulation HP 7586), que
+# la machine rend à l'identique au repos, sans aucune détection — vérifié
+# le 02/12/2026 en posant les deux questions. Elles ne disent rien des
+# repères, et sont nommées ici pour ne plus jamais être prises pour autre
+# chose.
+REPONSES_HPGL = {
+    "1,254": "réponse HP-GL à OT;",
+    "1,1,0,1,1,1,0,1": "réponse HP-GL à OO;",
+}
+
+
+def nature_de_trame(texte):
+    """Dit ce qu'est une trame terminée par CR, quand on le sait."""
+    return REPONSES_HPGL.get(texte.strip(), "trame non identifiée")
+
+
+# `OZ` : trouvée dans le firmware (0x66858), essayée le 02/12/2026. Elle
+# répond sans rien faire bouger, par 4, 6 ou 8 nombres finis par un CR —
+# `0,0,0,0` au repos. Le tableau qu'elle rend est remis à zéro puis rempli
+# par chaque recherche : ce sont TRÈS PROBABLEMENT les positions des
+# repères, mais on ne l'a jamais lue après une détection réussie.
+QUESTION_POSITIONS = "\x1b.v:OZ\x03"
+
+
+def positions(reponse):
+    """Les nombres d'une réponse à `OZ`, ou [] si ce n'en est pas une."""
+    champs = [c.strip() for c in reponse.strip().split(",")]
+    try:
+        return [int(c) for c in champs]
+    except ValueError:
+        return []
+
+
+# Le journal de la machine (`TC2010,9`) dit POURQUOI une détection a
+# échoué, là où `ESC.C11:` ne rend que 10. Les trois codes ci-dessous ont
+# été relevés sur la machine le 02/12/2026 ; le texte après le code est
+# celui qu'elle écrit elle-même.
+CAUSES = {
+    "E04024": "le capteur ne voit pas assez de contraste : repères trop "
+              "pâles ou brillants (il lui faut du toner, pas du feutre), "
+              "ou niveau du capteur à recalibrer sur cette matière",
+    "E04010": "la tête est sortie de la surface de découpe en cherchant, "
+              "côté +X : repère trop près du bord, ou galets trop écartés",
+    "E04017": "le repère suivant est attendu hors de la surface : l'écart "
+              "annoncé ne tient pas dans la zone utile",
+}
+ENTREE_RECENTE = 180.0      # secondes : au-delà, l'entrée date d'avant
+
+
+def cause_echec(texte_journal, recente=ENTREE_RECENTE):
+    """La dernière erreur ARMS du journal -> dict, ou None s'il n'y en a pas.
+
+    Le journal est rendu du plus récent au plus ancien, horodaté en temps
+    ÉCOULÉ (`-0:04:02` : il y a quatre minutes). Une entrée plus vieille
+    que `recente` secondes ne peut pas être celle du scan qu'on vient de
+    lancer : elle est rendue quand même, marquée `recente=False`, pour
+    qu'on ne prenne pas l'échec d'hier pour celui d'aujourd'hui.
+    """
+    for ligne in texte_journal.splitlines():
+        champs = ligne.split(None, 2)
+        if len(champs) < 2 or not champs[1].startswith("E04"):
+            continue
+        try:
+            h, m, s = (int(x) for x in champs[0].lstrip("-").split(":"))
+        except ValueError:
+            continue
+        age = h * 3600 + m * 60 + s
+        code = champs[1]
+        return {"code": code,
+                "message": champs[2].strip() if len(champs) > 2 else "",
+                "age": age,
+                "recente": age <= recente,
+                "explication": CAUSES.get(code, "cause non répertoriée")}
+    return None
+
+
+class Bilan:
+    """Ce qu'une détection lancée du PC a donné.
+
+    `issue` : « trouve », « echec », « panneau », ou None si la machine
+    n'a jamais atteint un état terminal. `positions` : la réponse à `OZ`
+    après une réussite, BRUTE (voir QUESTION_POSITIONS). `cause` : la
+    dernière erreur ARMS du journal après un échec. `trames` : ce qui est
+    arrivé terminé par CR sans avoir été demandé, en (instant, texte).
+    """
+
+    def __init__(self):
+        self.etat = None
+        self.issue = None
+        self.positions = []
+        self.cause = None
+        self.trames = []
+        self.journal = []
+
+
+def compte_rendu(bilan):
+    """Un bilan -> (résumé d'une ligne, texte complet), en clair.
+
+    Tenu hors de l'interface pour pouvoir être éprouvé sans fenêtre : c'est
+    ce texte qui, pendant quatre mois, a présenté une réponse HP-GL comme
+    le résultat du scan.
+    """
+    lignes = list(bilan.journal) or ["(la machine n'a rien dit)"]
+    if bilan.issue == "trouve":
+        resume = "scan : repères trouvés"
+        lignes += ["", "REPÈRES TROUVÉS (ESC.C11: = 2)."]
+        if bilan.positions:
+            lignes += [
+                "Réponse à OZ : " + ", ".join(str(p) for p in bilan.positions),
+                "À CONFIRMER : ce sont très probablement les positions des "
+                "repères, mais cette réponse n'avait jamais été lue après "
+                "une réussite. Elle vaut d'être notée."]
+        else:
+            lignes.append("OZ n'a rien rendu d'exploitable.")
+    elif bilan.issue == "echec":
+        resume = "scan : échec"
+        lignes += ["", "ÉCHEC (ESC.C11: = 10)."]
+        c = bilan.cause
+        if c is None:
+            lignes.append("Le journal de la machine ne porte aucune erreur "
+                          "ARMS : la cause n'est pas connue.")
+        else:
+            resume = f"scan : échec, {c['code']}"
+            lignes.append(f"Journal de la machine : {c['code']} "
+                          f"{c['message']}")
+            lignes.append(f"Autrement dit : {c['explication']}.")
+            if not c["recente"]:
+                lignes.append(
+                    f"ATTENTION : cette entrée date d'il y a "
+                    f"{c['age'] // 60} min. Ce n'est peut-être pas l'échec "
+                    f"de ce scan-ci.")
+    elif bilan.issue == "panneau":
+        resume = "scan : la machine attend une touche"
+        lignes += ["", "La machine affiche un message et attend une touche "
+                       "au panneau (ESC.C11: = 6)."]
+    else:
+        resume = "scan : pas d'issue"
+        lignes += ["", "La machine n'a atteint aucun état final dans le "
+                       "délai."]
+    if bilan.trames:
+        lignes += ["", "Trames reçues sans avoir été demandées :"]
+        lignes += [f"  {t:5.1f} s   « {a} » — {nature_de_trame(a)}"
+                   for t, a in bilan.trames]
+        lignes.append("Aucune n'est le résultat du scan.")
+    return resume, "\n".join(lignes)
 
 # `TB55` n'est PAS le numéro du type affiché. C'est une constante à 1 dans
 # QUATRE logiciels : Graphtec Studio, Cutting Master 3, VinylMaster (Vinyl
@@ -526,12 +695,19 @@ class Ecoute:
     DEUX SORTES DE TRAMES, et c'est la découverte du 13/08/2026 :
 
         ...\x03   une RÉPONSE à une question qu'on a posée
-        ...\r     une ANNONCE que la machine pousse d'elle-même
+        ...\r     une trame HP-GL, ou qu'on n'a pas demandée
 
-    Le résultat d'un scan est une annonce. Aucune commande ne le rend :
-    `TB50`, `TB100`, `TB124`, `TB125`, `TB126` répondent toujours vide.
-    Une première version purgeait le tampon avant chaque question et
-    jetait donc l'annonce à tous les coups.
+    CORRIGÉ LE 02/12/2026. On a cru d'août à décembre que le résultat d'un
+    scan était une « annonce » poussée, parce que `1,254` était arrivée
+    sans question pendant une recherche. C'est la réponse HP-GL à `OT;`,
+    que la machine rend à l'identique au repos (voir REPONSES_HPGL). Le
+    résultat d'un scan se LIT : l'état par `ESC.C11:`, la cause d'un
+    échec dans le journal, les positions très probablement par `OZ`.
+
+    Ce qui reste vrai, et que cette classe garde : rien de ce qui arrive
+    ne doit être jeté en silence. Une première version purgeait le tampon
+    avant chaque question — l'instrument détruisait ce qu'il mesurait.
+    Le nom `annonces` est resté à la liste de ces trames.
 
     LE PIÈGE INVERSE, payé le même jour. Le vidage `TC2009,5` est un bloc
     de deux cents lignes **séparées par des CR** et terminé par un seul
@@ -595,8 +771,8 @@ class Ecoute:
         """Pose une question COURTE et rend sa réponse.
 
         Ce qui traînait avant la question est récolté ; ce qui arrive
-        ensuite, terminé par CR et avant l'ETX, est une annonce poussée
-        pendant l'attente — c'est ainsi que « 1,254 » est apparu.
+        ensuite, terminé par CR et avant l'ETX, est gardé comme trame non
+        demandée — c'est ainsi que « 1,254 » est apparu.
         """
         self._avaler(0.0)
         self.recolter(depart)
@@ -612,6 +788,26 @@ class Ecoute:
             for trame in avant:
                 self._noter(trame.decode("ascii", "replace"), depart)
             return reponse.decode("ascii", "replace").strip()
+        return ""
+
+    def demander_cr(self, question, depart=0.0, delai=2.0):
+        """Pose une question dont la réponse finit par un CR, sans ETX.
+
+        C'est le cas de `OZ` et des questions HP-GL. Ce qui traînait est
+        récolté AVANT d'écrire, pour que la première trame à CR qui suit
+        soit bien la réponse et non un reste.
+        """
+        self._avaler(0.0)
+        self.recolter(depart)
+        conditions._ecrire(self.fd, question)
+        limite = time.monotonic() + delai
+        while time.monotonic() < limite:
+            self._avaler()
+            i_cr = self.reste.find(b"\r")
+            if i_cr < 0:
+                continue
+            trame, self.reste = self.reste[:i_cr], self.reste[i_cr + 1:]
+            return trame.decode("ascii", "replace").strip()
         return ""
 
     def guetter(self, depart=0.0, duree=0.3):
@@ -693,9 +889,9 @@ def scanner(ecart_x, ecart_y, branche=BRANCHE, epaisseur=1.0,
     automatique comme en manuel. Sans elle la machine cherche depuis là
     où elle dort, et rencontre le bord de la feuille avant le repère.
 
-    Rend `(annonces, journal)`. Une annonce est `(instant, texte)`. La
-    seule forme connue à ce jour est `1,254`, laissée par un scan qui a
-    ÉCHOUÉ ; celle d'une réussite n'a jamais été observée.
+    Rend un `Bilan` : l'issue lue dans `ESC.C11:`, puis, sur le MÊME
+    descripteur, les positions (`OZ`) après une réussite ou la cause dans
+    le journal de la machine après un échec. Voir `conclure`.
     """
     journal = journal if journal is not None else []
     fd = os.open(periph or conditions.PERIPH, os.O_RDWR | os.O_NONBLOCK)
@@ -748,31 +944,67 @@ def scanner(ecart_x, ecart_y, branche=BRANCHE, epaisseur=1.0,
             aller()
         conditions._ecrire(fd, f"\x1b.v:{sequence[-1]}\x03")
 
-        sens = {"0": "au repos", "1": "elle cherche",
-                "6": "terminé", "10": "terminé"}
+        bilan = Bilan()
+        bilan.journal = journal
         precedent, cherche = None, False
         while time.monotonic() - depart_t < patience:
             valeur = ecoute.demander(ETAT_RICHE, depart_t, delai=0.6)
             if valeur != precedent:
                 t = time.monotonic() - depart_t
                 journal.append(f"{t:5.1f} s  C11 = {valeur or '?'}  "
-                               f"{sens.get(valeur, '')}")
+                               f"{ETATS.get(valeur, '')}")
                 precedent = valeur
             if valeur == "1":
                 cherche = True
-            if cherche and valeur in ("6", "10"):
-                # L'annonce précède l'état terminal de quelques dizaines de
-                # millisecondes — mais rien ne dit qu'il n'en vient qu'une.
+            if cherche and valeur in TERMINAUX:
+                # Ce qui arrive encore est ramassé AVANT de conclure : la
+                # lecture du journal vide le tampon, et jetterait le reste.
                 ecoute.guetter(depart_t, 2.0)
+                conclure(bilan, valeur, ecoute, depart_t)
                 break
             ecoute.guetter(depart_t, 0.3)
 
         if not cherche:
             journal.append("elle n'a jamais cherché : machine occupée, ou "
                            "réglages du panneau incompatibles avec le gabarit")
-        return ecoute.annonces, journal
+        bilan.trames = list(ecoute.annonces)
+        return bilan
     finally:
         os.close(fd)
+
+
+def conclure(bilan, valeur, ecoute, depart=0.0,
+             lire_journal=etat_machine.lire_journal):
+    """Complète un bilan une fois l'état terminal atteint.
+
+    Tout passe par le descripteur que l'écoute tient déjà : refermer et
+    rouvrir rendrait la machine muette (règle n° 1 du dépôt).
+
+    Après une RÉUSSITE, on demande `OZ`. Après un ÉCHEC, on lit le journal
+    — et seulement là : c'est une grosse lecture, inutile quand tout va
+    bien. Si la machine ne répond pas (elle peut attendre une touche au
+    panneau), on le dit au lieu de conclure à un journal vide : un journal
+    muet et un journal sans erreur ne sont pas la même chose.
+    """
+    bilan.etat = valeur
+    bilan.issue = issue(valeur)
+    if bilan.issue == "trouve":
+        reponse = ecoute.demander_cr(QUESTION_POSITIONS, depart)
+        bilan.positions = positions(reponse)
+        bilan.journal.append(f"OZ -> « {reponse} »" if reponse
+                             else "OZ est restée sans réponse")
+    elif bilan.issue == "echec":
+        try:
+            texte = lire_journal(fd=ecoute.fd)
+        except Exception as e:
+            bilan.journal.append(f"journal illisible : {e}")
+            return bilan
+        if not texte.strip():
+            bilan.journal.append("le journal de la machine est resté muet "
+                                 "— elle attend peut-être une touche")
+            return bilan
+        bilan.cause = cause_echec(texte)
+    return bilan
 
 
 def marche_a_suivre(type_gabarit=2):

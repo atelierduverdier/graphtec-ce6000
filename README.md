@@ -1309,6 +1309,13 @@ sa configuration entière en clair.
   probablement dans `TB52`, que la séquence envoyait à 1 sur une machine
   en `MARK TYPE=2` — voir `notes/protocole_arms.md`. À tenter : feuille de
   type 2, vitesse de détection LENTE, « Lancer une détection » avec TB52 à 2.
+  **Relu sur le firmware (02/12/2026)** : le panneau et le PC lancent le
+  même balayage, donc l'échec depuis le PC tient très probablement aux
+  repères et non à la séquence. `arms.scanner` reconnaît désormais l'état
+  « repères trouvés » (`ESC.C11:` = 2), lit la cause d'un échec dans le
+  journal de la machine et demande les positions par `OZ`. Il manque
+  l'essai sur une feuille au toner — voir la fin de
+  `notes/protocole_arms.md`.
 
 ## Ce qui n'est PAS fait ici
 
